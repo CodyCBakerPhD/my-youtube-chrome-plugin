@@ -74,7 +74,7 @@ So for each video in a list where the AI filter is on, the content script:
 
 It ignores the words "AI" in titles, hashtags, and YouTube's own "AI-generated video summary" panel. The unit tests check that against real pages.
 
-> **Not verified on a labeled page.** I could not see any AI label in the data YouTube served to the environment I built this in. That environment was signed out, from a cloud IP that YouTube was bot-checking: the player response was always a "Sign in to confirm you're not a bot" stub, and most watch-page fetches were redirected to the "unusual traffic" page. The field names above are the ones two open-source projects report reading (SlopStop and MixMusic). I confirmed the parts I could: these fields are absent on unlabeled pages, and the extraction, caching, queueing and hiding work end to end. But a video those projects list as labeled (`NWuajLluF_E`) came back here with no label fields at all. Please run the check below once on a video you can see is labeled.
+> **Not verified on a labeled page.** I could not see any AI label in the data YouTube served to the environment I built this in. That environment was signed out, from a cloud IP that YouTube was bot-checking: the player response was always a "Sign in to confirm you're not a bot" stub, and most watch-page fetches were redirected to the "unusual traffic" page. The field names above are the ones two open-source projects report reading ([SlopStop](https://github.com/liaocm/SlopStop) and [MixMusic](https://github.com/fzn0x/mixmusic/pull/160)). I confirmed the parts I could: these fields are absent on unlabeled pages, and the extraction, caching, queueing and hiding work end to end. But a video those projects list as labeled (`NWuajLluF_E`) came back here with no label fields at all. Please run the check below once on a video you can see is labeled.
 
 **Checking the detector on a labeled video.** Open a video that shows the AI label, open DevTools (F12) → Console, and paste:
 
@@ -135,10 +135,10 @@ No background service worker, no remote code, no analytics. The only network req
 Unit tests use Node's built-in test runner (Node 18+; no packages to install):
 
 ```bash
-node --test "tests/*.test.js"
+node --test tests/*.test.js
 ```
 
-They cover the view-count parser (sample strings copied from real pages), JSON extraction from watch-page HTML, and the AI-label detector.
+They cover the view-count parser (sample strings copied from real pages), title-keyword matching, JSON extraction from watch-page HTML, and the AI-label detector (with trimmed real watch pages in `tests/fixtures/`).
 
 ## Files
 
@@ -148,10 +148,11 @@ extension/
   src/
     settings.js     defaults + load/save (shared by popup and content script)
     viewcount.js    view-count parser (locale table at the top)
+    keywords.js     title keyword matching
     ai-detect.js    JSON extraction + detectAiLabel()
     content.js      CONFIG (all selectors) + filtering, AI-check queue and cache
     content.css     hidden / dimmed / debug-label styles
   popup/            popup.html, popup.css, popup.js
   icons/
-tests/              node --test unit tests
+tests/              node --test unit tests; fixtures/ holds trimmed real watch-page data
 ```
