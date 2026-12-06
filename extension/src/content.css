@@ -1,0 +1,52 @@
+/*
+ * States written by content.js on the element it hides (the item, or its
+ * ytd-rich-item-renderer wrapper in grids). The "hide until checked" gate for
+ * not-yet-seen items is generated in content.js from its CONFIG selectors.
+ */
+
+[data-ytf="hidden"] {
+  display: none !important;
+}
+
+/* "Hide until checked": AI lookup still running. Keeps its space so the list doesn't jump. */
+[data-ytf="pending"] {
+  visibility: hidden !important;
+}
+
+/* Debug mode: dim filtered items and say why instead of hiding them. */
+html.ytf-debug [data-ytf="dim"],
+html.ytf-debug [data-ytf="checking"] {
+  position: relative !important;
+  outline: 2px dashed #e53935;
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+html.ytf-debug [data-ytf="checking"] {
+  outline-color: #1e88e5;
+}
+
+html.ytf-debug [data-ytf="dim"] > * {
+  opacity: 0.3;
+}
+
+html.ytf-debug [data-ytf][data-ytf-reason]::after {
+  content: "Filtered: " attr(data-ytf-reason);
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 100;
+  max-width: calc(100% - 8px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #c62828;
+  color: #fff;
+  font: 500 12px/1.4 Roboto, Arial, sans-serif;
+  white-space: normal;
+  pointer-events: none;
+}
+
+html.ytf-debug [data-ytf="checking"][data-ytf-reason]::after {
+  content: attr(data-ytf-reason);
+  background: #1565c0;
+}
