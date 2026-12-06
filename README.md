@@ -1,2 +1,3 @@
-# my-youtube-chrome-plugin
+# My YouTube Chrome Plugin
+
 YouTube getting annoying. Hope this fixes it.
