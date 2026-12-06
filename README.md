@@ -59,7 +59,55 @@ English is supported. Each language is one entry in the `LOCALES` table at the t
 
 ### AI labels
 
-AI_SECTION_PLACEHOLDER
+YouTube shows its AI label on the watch page (under the player, as an overlay on Shorts, or in the expanded description's "How this was made" section), **not on list items**. I checked the sidebar, home grid, search results and Shorts shelves in December 2026. None of them showed an AI badge, and the search-result data for a video reported as labeled had no badge field at all. If YouTube adds one, put its selector in `CONFIG.aiListBadge` and matching items are hidden without a lookup.
+
+So for each video in a list where the AI filter is on, the content script:
+
+1. Checks the cache (`chrome.storage.local`, key `ai:<videoId>`, 7-day TTL; expired entries are pruned).
+2. Otherwise fetches `/watch?v=<id>` (same origin, sent with your YouTube cookies), pulls `ytInitialData` and `ytInitialPlayerResponse` out of the HTML, and runs **`detectAiLabel()`** in `extension/src/ai-detect.js`. That is the one function to edit when YouTube changes its data.
+3. Runs at most 3 fetches at a time and queues the rest. On HTTP 429, 5xx, a network error, or a redirect (YouTube's "unusual traffic" page), it pauses the queue: 5 s, doubling up to 5 minutes, with jitter. Each video is retried up to 2 times. **A video whose check fails stays visible.** Lookups for videos that left the screen are dropped.
+
+`detectAiLabel()` currently treats a video as labeled if either of these is in its watch-page data:
+
+- the main video's title block has a badge `videoPrimaryInfoRenderer.badges[].metadataBadgeRenderer` whose `label` is `AI` (or whose accessibility label says "made with AI"). This should be the label under the player.
+- a `howThisWasMadeSectionViewModel` (the description's "How this was made" section) that links to YouTube's AI-disclosure help article (`/youtube/answer/15447836`, so it works in any language) or says "Made with AI", "Altered or synthetic content", "altered or fully generated" or "digitally generated". The same section type is used for "Auto-dubbed" notes, which link to a different article and don't count.
+
+It ignores the words "AI" in titles, hashtags, and YouTube's own "AI-generated video summary" panel. The unit tests check that against real pages.
+
+> **Not verified on a labeled page.** I could not see any AI label in the data YouTube served to the environment I built this in. That environment was signed out, from a cloud IP that YouTube was bot-checking: the player response was always a "Sign in to confirm you're not a bot" stub, and most watch-page fetches were redirected to the "unusual traffic" page. The field names above are the ones two open-source projects report reading (SlopStop and MixMusic). I confirmed the parts I could: these fields are absent on unlabeled pages, and the extraction, caching, queueing and hiding work end to end. But a video those projects list as labeled (`NWuajLluF_E`) came back here with no label fields at all. Please run the check below once on a video you can see is labeled.
+
+**Checking the detector on a labeled video.** Open a video that shows the AI label, open DevTools (F12) → Console, and paste:
+
+```js
+(async () => {
+  const id = new URLSearchParams(location.search).get('v') || location.pathname.split('/')[2];
+  const html = await (await fetch('/watch?v=' + id)).text();
+  const grab = (name) => {
+    const at = html.indexOf(name + ' = {'); if (at < 0) return null;
+    const i = html.indexOf('{', at); let depth = 0, str = false;
+    for (let j = i; j < html.length; j++) {
+      const c = html[j];
+      if (str) { if (c === '\\') j++; else if (c === '"') str = false; continue; }
+      if (c === '"') str = true; else if (c === '{') depth++; else if (c === '}' && --depth === 0) return JSON.parse(html.slice(i, j + 1));
+    }
+  };
+  const re = /\bAI\b|made with ai|synthetic|altered|15447836|howThisWasMade/i;
+  const skip = /secondaryResults|endScreen|autoplay|commentsEntityPayload/;
+  const walk = (o, p) => {
+    if (skip.test(p)) return;
+    if (o && typeof o === 'object') for (const k in o) { if (re.test(k)) console.log(p + '.' + k); walk(o[k], p + '.' + k); }
+    else if (typeof o === 'string' && re.test(o)) console.log(p, '=>', o.slice(0, 120));
+  };
+  walk(grab('ytInitialData'), 'ytInitialData');
+  walk(grab('ytInitialPlayerResponse'), 'ytInitialPlayerResponse');
+})();
+```
+
+It prints every field path that mentions AI, synthetic or altered content, skipping the recommendations. If the label lives somewhere other than the two places above, adjust `AI_RULES` / `detectAiLabel()` in `ai-detect.js`, and add a trimmed copy of that page to `tests/fixtures/` with a test.
+
+**Cost.** Each check downloads one watch page (about 1.3–1.5 MB). A watch page's sidebar is about 20 checks the first time, then cached. That's why the AI filter defaults to the sidebar only. YouTube may rate-limit heavy use, and the extension backs off when it does. A much lighter option would be the `youtubei/v1/next` API with a field mask (about 1 KB per video). I didn't use it because the brief asked for the watch page.
+
+**Title keywords** (optional, off by default) are matched locally against titles, with no fetch: case-insensitive, whole words, so `#ai` doesn't match `#aircraft`.
 
 ### Page changes
 
