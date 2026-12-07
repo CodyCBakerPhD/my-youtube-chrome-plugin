@@ -1,0 +1,354 @@
+#!/usr/bin/env node
+'use strict';
+// Daily check against live YouTube, with the real extension loaded in Chromium.
+// It answers one question: does the extension still work on today's YouTube?
+//
+//   node tests/e2e/live-check.js [output-dir]     (default: live-check-output/)
+//
+// Checks:
+//   search   A search results page: the extension finds the videos, reads view
+//            counts that agree with YouTube's own page data, and hides them.
+//   sidebar  The same on a watch page's sidebar (yt-lockup-view-model).
+//   ai-data  The watch-page data the AI filter reads is still there, an ordinary
+//            video is not flagged, and every video in known-ai-videos.json is.
+//
+// Each check ends as pass, broken (the extension or YouTube's markup/data no
+// longer match), blocked (YouTube refused or challenged this machine, so the
+// check could not run) or skipped.
+//
+// Exit code: 0 passed, 1 broken, 2 blocked (search could not be checked), 3 the check itself crashed.
+// Writes result.json, summary.md and screenshots to the output directory.
+
+const fs = require('fs');
+const path = require('path');
+const H = require('./harness');
+const { findAllKeys, detectAiLabel } = require('../../extension/src/ai-detect.js');
+const { fromHtml, trim } = require('../tools/watch-data');
+
+const OUT = path.resolve(process.argv[2] || 'live-check-output');
+const ORIGIN = 'https://www.youtube.com';
+const QUERIES = ['how to bake bread', 'beginner guitar lesson', 'space documentary', 'easy chicken recipe', 'woodworking for beginners'];
+const CONTROL_VIDEO = 'jNQXAC9IVRw'; // "Me at the zoo", the first YouTube video: not AI-labeled.
+const KNOWN_AI = (require('./known-ai-videos.json').videos || []).filter((v) => /^[\w-]{11}$/.test(v));
+const HUGE = 1e15; // threshold that every real view count is below
+const SEARCH_ATTEMPTS = 3;
+
+// Pass marks. Lists also hold playlists, mixes and channels, which the
+// extension skips on purpose, so coverage is never 100%.
+const MIN_LINKED = 5; // fewer video links than this: the page did not render results
+const MIN_COVERAGE = 0.6; // share of the videos on the page that the extension handled
+const MIN_PARSED = 0.6; // share of handled videos whose view count it read
+const MAX_MISREAD = 0.2; // share of read counts that disagree with YouTube's data
+
+const checks = [];
+function record(name, status, summary, details = {}) {
+  checks.push({ name, status, summary, details });
+  console.log(`[${status.toUpperCase()}] ${name}: ${summary}`);
+}
+
+async function load(page, url) {
+  let response;
+  try {
+    response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  } catch (e) {
+    return { blocked: `the page did not load (${e.message.split('\n')[0]})` };
+  }
+  const final = new URL(page.url());
+  if (final.hostname !== 'www.youtube.com') return { blocked: `YouTube redirected to ${final.hostname}${final.pathname}` };
+  const status = response ? response.status() : 0;
+  if (status === 429 || status >= 500) return { blocked: `HTTP ${status}` };
+  if (status >= 400) return { blocked: `HTTP ${status}` };
+  return {};
+}
+
+/** Video IDs linked inside `root` (and anywhere on the page), as YouTube rendered them. */
+function linkedVideos(page, root) {
+  return page.evaluate((root) => {
+    const ids = (scope) => {
+      const s = new Set();
+      if (!scope) return s;
+      for (const a of scope.querySelectorAll('a[href*="/watch?v="], a[href^="/shorts/"]')) {
+        const h = a.getAttribute('href');
+        const m = h.match(/[?&]v=([\w-]{11})/) || h.match(/^\/shorts\/([\w-]{11})/);
+        if (m) s.add(m[1]);
+      }
+      return s;
+    };
+    const r = document.querySelector(root);
+    return { rootFound: !!r, linked: [...ids(r)], onPage: ids(document.querySelector('ytd-app') || document.body).size };
+  }, root);
+}
+
+/** Exact view counts from YouTube's own data on the search page: { videoId: count }. */
+function exactCounts(page) {
+  return page.evaluate(() => {
+    const out = {};
+    const walk = (o, depth) => {
+      if (!o || typeof o !== 'object' || depth > 40) return;
+      if (Array.isArray(o)) return o.forEach((x) => walk(x, depth + 1));
+      if (o.videoRenderer && o.videoRenderer.videoId) {
+        const v = o.videoRenderer;
+        const t = v.viewCountText ? v.viewCountText.simpleText || (v.viewCountText.runs || []).map((r) => r.text).join('') : '';
+        if (/^no views$/i.test(t.trim())) out[v.videoId] = 0;
+        else if (/views?$/i.test(t.trim()) && /\d/.test(t)) out[v.videoId] = Number(t.replace(/\D/g, ''));
+      }
+      for (const k of Object.keys(o)) walk(o[k], depth + 1);
+    };
+    walk(window.ytInitialData, 0);
+    return out;
+  });
+}
+
+/** One list (search results or sidebar): coverage, count reading, hiding. */
+async function checkList(env, page, { name, root, compare }) {
+  const details = {};
+  let seen;
+  const end = Date.now() + 30000;
+  do {
+    seen = await linkedVideos(page, root);
+    if (seen.linked.length >= MIN_LINKED) break;
+    await H.sleep(1000);
+  } while (Date.now() < end);
+  details.videosOnPage = seen.linked.length;
+
+  if (!seen.rootFound && seen.onPage >= MIN_LINKED) {
+    return ['broken', `the page shows ${seen.onPage} videos but "${root}" is not on it (CONFIG.contexts root in content.js)`, details];
+  }
+  if (seen.linked.length < MIN_LINKED) {
+    return ['blocked', `YouTube rendered only ${seen.linked.length} video links, so there was nothing to check`, details];
+  }
+
+  // YouTube keeps adding results for a while: wait until the list stops growing,
+  // then give the extension's debounced scan time to run.
+  let stableSince = Date.now();
+  while (Date.now() - stableSince < 2500 && Date.now() < end + 15000) {
+    await H.sleep(500);
+    const now = await linkedVideos(page, root);
+    if (now.linked.length !== seen.linked.length) stableSince = Date.now();
+    seen = now;
+  }
+  await H.sleep(1000);
+  details.videosOnPage = seen.linked.length;
+  const items = await H.markedItems(page, root);
+  const marked = new Set(items.map((i) => i.id));
+  const covered = seen.linked.filter((id) => marked.has(id));
+  const read = items.filter((i) => /^[\d,]+ views < /.test(i.reason));
+  details.handled = covered.length;
+  details.countsRead = read.length;
+  details.coverage = +(covered.length / seen.linked.length).toFixed(2);
+  details.parsed = items.length ? +(read.length / items.length).toFixed(2) : 0;
+  details.missed = seen.linked.filter((id) => !marked.has(id)).slice(0, 10);
+
+  const problems = [];
+  if (details.coverage < MIN_COVERAGE) {
+    problems.push(`handled only ${covered.length} of ${seen.linked.length} videos (CONFIG.items / CONFIG.videoLink in content.js)`);
+  }
+  if (details.parsed < MIN_PARSED) {
+    problems.push(`read a view count for only ${read.length} of ${items.length} videos (CONFIG.metadataText, or the parser in viewcount.js)`);
+  }
+
+  if (compare) {
+    const exact = await exactCounts(page);
+    const misread = [];
+    let compared = 0;
+    for (const i of read) {
+      if (!(i.id in exact)) continue;
+      compared++;
+      const got = Number(i.reason.split(' ')[0].replace(/,/g, ''));
+      const want = exact[i.id];
+      // YouTube rounds down for display ("72K" for 72,999), so allow up to 15% low.
+      const ok = want === 0 ? got === 0 : got / want >= 0.85 && got / want <= 1.02;
+      if (!ok) misread.push(`${i.id}: read ${got.toLocaleString('en-US')}, YouTube says ${want.toLocaleString('en-US')}`);
+    }
+    details.comparedWithYouTubeData = compared;
+    details.misread = misread.slice(0, 10);
+    if (compared && misread.length / compared > MAX_MISREAD) {
+      problems.push(`${misread.length} of ${compared} view counts disagree with YouTube's own data, e.g. ${misread[0]}`);
+    }
+  }
+
+  // Hiding: with debug off, every video whose count was read must disappear.
+  await H.setSettings(env, { debug: false });
+  await H.sleep(1500);
+  const after = await H.markedItems(page, root);
+  const shouldHide = new Set(read.map((i) => i.id));
+  const stillShown = after.filter((i) => shouldHide.has(i.id) && i.display !== 'none').map((i) => i.id);
+  details.notHidden = stillShown.slice(0, 10);
+  if (stillShown.length) problems.push(`${stillShown.length} videos below the threshold were not hidden (content.css / CONFIG.hideWrapper)`);
+  await H.setSettings(env, { debug: true });
+
+  if (problems.length) return ['broken', problems.join('; '), details];
+  return ['pass', `handled ${covered.length}/${seen.linked.length} videos, read ${read.length} counts${details.comparedWithYouTubeData ? `, ${details.comparedWithYouTubeData - details.misread.length}/${details.comparedWithYouTubeData} match YouTube's data` : ''}, hiding works`, details];
+}
+
+async function checkSearch(env, page) {
+  const start = new Date().getUTCDate();
+  let last = null;
+  for (let attempt = 0; attempt < SEARCH_ATTEMPTS; attempt++) {
+    if (attempt) await H.sleep(60000);
+    const q = QUERIES[(start + attempt) % QUERIES.length];
+    const loaded = await load(page, `${ORIGIN}/results?search_query=${encodeURIComponent(q)}`);
+    if (loaded.blocked) {
+      last = ['blocked', loaded.blocked, { query: q }];
+    } else {
+      const [status, summary, details] = await checkList(env, page, { name: 'search', root: 'ytd-search', compare: true });
+      last = [status, summary, Object.assign({ query: q }, details)];
+      await page.screenshot({ path: path.join(OUT, 'search.png') }).catch(() => {});
+      if (status !== 'blocked') break;
+    }
+    console.log(`search attempt ${attempt + 1}: ${last[1]}`);
+  }
+  record('search', ...last);
+}
+
+async function checkSidebar(env, page) {
+  const loaded = await load(page, `${ORIGIN}/watch?v=${CONTROL_VIDEO}`);
+  if (loaded.blocked) return record('sidebar', 'skipped', `watch page blocked: ${loaded.blocked}`);
+  const [status, summary, details] = await checkList(env, page, { name: 'sidebar', root: 'ytd-watch-next-secondary-results-renderer', compare: false });
+  await page.screenshot({ path: path.join(OUT, 'sidebar.png') }).catch(() => {});
+  record('sidebar', status === 'blocked' ? 'skipped' : status, summary, details);
+}
+
+/** Fetch a watch page the way the extension does (same origin, no redirects). */
+async function fetchWatch(page, id) {
+  const r = await page.evaluate(async (url) => {
+    try {
+      const res = await fetch(url, { credentials: 'same-origin', redirect: 'manual' });
+      return { type: res.type, status: res.status, html: res.type === 'opaqueredirect' ? '' : await res.text() };
+    } catch (e) {
+      return { type: 'error', status: 0, html: '', error: String(e) };
+    }
+  }, `/watch?v=${encodeURIComponent(id)}`);
+  if (r.type === 'opaqueredirect') return { blocked: 'redirected (YouTube rate limit)' };
+  if (r.type === 'error') return { blocked: `fetch failed: ${r.error}` };
+  if (r.status === 429 || r.status >= 500) return { blocked: `HTTP ${r.status}` };
+  if (r.status !== 200) return { broken: `HTTP ${r.status}` };
+  return { page: fromHtml(r.html), html: r.html };
+}
+
+async function checkAiData(page) {
+  const problems = [];
+  const notes = [];
+  const details = {};
+
+  const control = await fetchWatch(page, CONTROL_VIDEO);
+  if (control.blocked) {
+    notes.push(`control video: ${control.blocked}`);
+  } else if (control.broken) {
+    problems.push(`control video: ${control.broken}`);
+  } else {
+    const { ytInitialData: data, ytInitialPlayerResponse: player } = control.page;
+    details.playability = player && player.playabilityStatus ? player.playabilityStatus.status : null;
+    if (!data && !player) {
+      if (/google\.com\/sorry|captcha|unusual traffic/i.test(control.html)) notes.push('control video: YouTube served a bot check');
+      else problems.push('no ytInitialData or ytInitialPlayerResponse in the watch page (extractInitialJson in ai-detect.js)');
+    } else if (!data) {
+      notes.push('control video: no ytInitialData (only the player response)');
+    } else {
+      if (!findAllKeys(data, 'videoPrimaryInfoRenderer').length) {
+        problems.push('videoPrimaryInfoRenderer is gone from the watch-page data, so the "AI label under the player" rule in detectAiLabel() can no longer match');
+      }
+      const v = detectAiLabel(data, player);
+      if (v.ai) problems.push(`an ordinary video (${CONTROL_VIDEO}) is flagged as AI: ${v.reason}`);
+    }
+  }
+
+  details.knownAiVideos = KNOWN_AI.length;
+  for (const id of KNOWN_AI) {
+    await H.sleep(3000);
+    const r = await fetchWatch(page, id);
+    if (r.blocked) {
+      notes.push(`${id}: ${r.blocked}`);
+      continue;
+    }
+    if (r.broken) {
+      problems.push(`${id}: ${r.broken}`);
+      continue;
+    }
+    const v = detectAiLabel(r.page.ytInitialData, r.page.ytInitialPlayerResponse);
+    if (!v.ai) {
+      const file = path.join(OUT, `not-detected-${id}.json`);
+      fs.writeFileSync(file, JSON.stringify(trim(r.page), null, 1));
+      problems.push(`${id} is listed as AI-labeled but was not detected (page data saved as ${path.basename(file)})`);
+    }
+  }
+
+  if (problems.length) return record('ai-data', 'broken', problems.join('; '), Object.assign(details, { notes }));
+  if (control.blocked || control.broken || notes.length) {
+    return record('ai-data', 'skipped', notes.join('; ') || 'not checked', details);
+  }
+  record('ai-data', 'pass', `page data has what the detector reads; control video not flagged${KNOWN_AI.length ? `; ${KNOWN_AI.length} known AI videos detected` : '; no known AI videos listed yet'}`, details);
+}
+
+function overall() {
+  if (checks.some((c) => c.status === 'broken' || c.status === 'error')) return 'broken';
+  const search = checks.find((c) => c.name === 'search');
+  if (!search || search.status !== 'pass') return 'blocked';
+  return 'pass';
+}
+
+const MEANING = {
+  pass: 'The extension works on today\'s YouTube.',
+  broken: 'YouTube probably changed its pages, or the extension misbehaved. The details say which part of the extension to look at; screenshots and data are in this run\'s artifacts.',
+  blocked: 'YouTube refused or challenged the machine running the check, so the extension could not be checked. This is not an extension bug. If it happens every day, the check needs to run somewhere else.',
+  error: 'The check itself crashed before it could finish. See the run log.',
+};
+
+function writeResults(status, extra = {}) {
+  const result = Object.assign({ status, checkedAt: new Date().toISOString(), checks }, extra);
+  fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(result, null, 2));
+  const icon = { pass: 'PASSED', broken: 'BROKEN', blocked: 'BLOCKED', error: 'ERROR' }[status];
+  const rows = checks.map((c) => `| ${c.name} | ${c.status} | ${c.summary.replace(/\|/g, '\\|')} |`);
+  const md = [
+    `## Daily YouTube check: ${icon}`,
+    '',
+    MEANING[status],
+    '',
+    `Checked ${result.checkedAt.replace('T', ' ').slice(0, 16)} UTC${extra.userAgent ? ` with ${extra.userAgent.match(/Chrome\/[\d.]+/) || 'Chromium'}` : ''}.`,
+    '',
+    '| Check | Result | Details |',
+    '| --- | --- | --- |',
+    ...rows,
+    '',
+  ];
+  if (extra.error) md.push('```', extra.error, '```', '');
+  fs.writeFileSync(path.join(OUT, 'summary.md'), md.join('\n'));
+  console.log('\n' + md.join('\n'));
+}
+
+async function main() {
+  fs.mkdirSync(OUT, { recursive: true });
+  const env = await H.launch({ live: true });
+  let userAgent = '';
+  try {
+    // Views filter everywhere with a threshold every video is below, debug on so
+    // nothing disappears while it is measured; AI lookups off (checked separately).
+    await H.setSettings(env, { views: { enabled: true, threshold: HUGE, sidebar: true, home: true, search: true }, ai: { enabled: false }, debug: true });
+    const page = await env.context.newPage();
+    userAgent = await page.evaluate(() => navigator.userAgent);
+    await checkSearch(env, page);
+    await checkSidebar(env, page);
+    // Lookups go out from a YouTube page, like the extension's.
+    if (new URL(page.url()).hostname !== 'www.youtube.com') await load(page, ORIGIN + '/');
+    await checkAiData(page);
+  } finally {
+    await env.close();
+  }
+  const status = overall();
+  writeResults(status, { userAgent });
+  return { pass: 0, broken: 1, blocked: 2 }[status];
+}
+
+main().then(
+  (code) => process.exit(code),
+  (err) => {
+    console.error(err);
+    try {
+      fs.mkdirSync(OUT, { recursive: true });
+      writeResults('error', { error: String((err && err.stack) || err).slice(0, 2000) });
+    } catch (_) {
+      // nothing more to do
+    }
+    process.exit(3);
+  }
+);

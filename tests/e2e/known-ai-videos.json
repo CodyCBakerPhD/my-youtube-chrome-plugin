@@ -1,0 +1,4 @@
+{
+  "_note": "Videos that show YouTube's AI label (checked by eye on youtube.com). The daily live check fails if the AI detector stops flagging any of them, and saves that video's trimmed page data so the detector can be fixed. Add plain video IDs, e.g. \"dQw4w9WgXcQ\".",
+  "videos": []
+}

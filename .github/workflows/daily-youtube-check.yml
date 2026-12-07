@@ -1,0 +1,81 @@
+name: Daily YouTube check
+
+# Once a day, load the extension in Chromium and check it against live YouTube
+# (tests/e2e/live-check.js). When the check fails, an issue titled
+# "Daily YouTube check is failing" is opened (or commented on, one comment per
+# failing day), assigned to the repository owner and mentioning them, so GitHub
+# emails them. When the check passes again, the issue is closed.
+#
+# Scheduled runs only happen once this file is on the default branch (main).
+# Pull requests that touch the extension or the check run it too, without
+# opening issues. "Run workflow" on the Actions tab starts it by hand.
+
+on:
+  schedule:
+    - cron: '17 12 * * *' # 12:17 UTC every day
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'tests/e2e/live-check.js'
+      - 'tests/e2e/harness.js'
+      - 'tests/e2e/known-ai-videos.json'
+      - 'tests/tools/watch-data.js'
+      - '.github/workflows/daily-youtube-check.yml'
+      - '.github/scripts/daily-check-notify.sh'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: daily-youtube-check-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the extension on live YouTube
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+
+      - name: Run the live check
+        id: check
+        run: |
+          set +e
+          node tests/e2e/live-check.js live-check-output
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ -f live-check-output/summary.md ]; then cat live-check-output/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit 0
+
+      - name: Save screenshots and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-check-output
+          path: live-check-output/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Open, update or close the tracking issue
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_CODE: ${{ steps.check.outputs.code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OWNER: ${{ github.repository_owner }}
+        run: bash .github/scripts/daily-check-notify.sh
+
+      - name: Mark the run failed if the check did not pass
+        if: steps.check.outputs.code != '0'
+        run: |
+          echo "Live check exit code: '${{ steps.check.outputs.code }}' (1 broken, 2 blocked by YouTube, 3 crashed)"
+          exit 1

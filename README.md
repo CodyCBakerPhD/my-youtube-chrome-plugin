@@ -103,7 +103,7 @@ It ignores the words "AI" in titles, hashtags, and YouTube's own "AI-generated v
 })();
 ```
 
-It prints every field path that mentions AI, synthetic or altered content, skipping the recommendations. If the label lives somewhere other than the two places above, adjust `AI_RULES` / `detectAiLabel()` in `ai-detect.js`, and add a trimmed copy of that page to `tests/fixtures/` with a test.
+It prints every field path that mentions AI, synthetic or altered content, skipping the recommendations. If the label lives somewhere other than the two places above, adjust `AI_RULES` / `detectAiLabel()` in `ai-detect.js`. Then save that page as a test (see [Adding a real AI-labeled video](#adding-a-real-ai-labeled-video)).
 
 **Cost.** Each check downloads one watch page (about 1.3–1.5 MB). A watch page's sidebar is about 20 checks the first time, then cached. That's why the AI filter defaults to the sidebar only. YouTube may rate-limit heavy use, and the extension backs off when it does. A much lighter option would be the `youtubei/v1/next` API with a field mask (about 1 KB per video). I didn't use it because the brief asked for the watch page.
 
@@ -132,13 +132,74 @@ No background service worker, no remote code, no analytics. The only network req
 
 ## Tests
 
-Unit tests use Node's built-in test runner (Node 18+; no packages to install):
+There are three kinds. The extension still has no dependencies: Playwright, used by the browser tests, is a development dependency in `package.json` and is not part of the folder you load into Chrome.
+
+| Tests | Runs | Command |
+| --- | --- | --- |
+| Unit tests | every push to `main` and every pull request (workflow "Tests") | `npm test` |
+| Browser tests | every push to `main` and every pull request (workflow "Tests") | `npm run test:e2e` |
+| Live YouTube check | daily at 12:17 UTC, on pull requests that change the extension, or by hand | `npm run check:live` |
+
+The unit tests need only Node 20+. For the browser tests and the live check, run this once first:
 
 ```bash
-node --test tests/*.test.js
+npm ci
 ```
 
-They cover the view-count parser (sample strings copied from real pages), title-keyword matching, JSON extraction from watch-page HTML, and the AI-label detector (with trimmed real watch pages in `tests/fixtures/`).
+```bash
+npx playwright install chromium
+```
+
+**Unit tests** (`tests/*.test.js`) cover the view-count parser (sample strings copied from real pages), title-keyword matching, JSON extraction from watch-page HTML, and the AI-label detector (with trimmed real watch pages in `tests/fixtures/`).
+
+**Browser tests** (`tests/e2e/extension.test.js`) start Chromium with the extension loaded and open stand-in YouTube pages (`tests/e2e/mock-youtube.js`, copied from YouTube's markup of December 2026). Nothing goes to the network: page loads and the extension's AI lookups are answered by the test, so the results are the same every run. They check:
+- the views filter on search results, Shorts, the watch sidebar and the home grid;
+- that live streams, premieres and videos with no count are never hidden;
+- debug mode, and that settings changes apply without a reload;
+- the AI filter: labeled videos hidden, results cached, at most 3 lookups at a time, "hide until checked" showing nothing before its check, and failed lookups (429, the "unusual traffic" redirect, 403) leaving videos visible;
+- the keyword list, videos added while scrolling, in-app navigation, and the popup (hidden count, saving settings).
+
+**Live YouTube check** (`tests/e2e/live-check.js`) loads the extension and opens a real search page and a real watch page. It checks that:
+- the extension handles the videos on each page;
+- the view counts it reads agree with the exact counts in YouTube's own page data, allowing for YouTube's rounding;
+- hiding works;
+- the watch-page data still has what the AI detector reads, an ordinary video is not flagged, and every video in `tests/e2e/known-ai-videos.json` is.
+
+It ends with one of three results:
+- **passed**;
+- **broken**: YouTube changed something, and the details name the part of `CONFIG` or the detector to look at;
+- **blocked**: YouTube refused the machine running the check, so nothing could be checked. That is not an extension bug.
+
+Screenshots and the result are saved with each run.
+
+### Failure emails
+
+When the daily check fails (broken, blocked or crashed), the workflow opens an issue titled **"Daily YouTube check is failing"**, assigns it to the repository owner and @-mentions them. GitHub emails you about that. While the check keeps failing, the workflow adds one comment per day, and each comment is another email. When the check passes again, it comments and closes the issue. Your email address isn't stored anywhere in the repository; GitHub sends the notifications to your account.
+
+For the emails to arrive:
+- In [GitHub notification settings](https://github.com/settings/notifications), "Participating, @mentions and custom" must have **Email** ticked. It's on by default.
+- Your GitHub account's email address must be verified.
+
+Also good to know:
+- **Scheduled runs only start once the workflow is on `main`.** After merging, you can start one straight away: Actions tab → "Daily YouTube check" → "Run workflow".
+- GitHub may also send its own "run failed" email for scheduled runs (the "Actions" section of the same settings page).
+- GitHub pauses scheduled workflows in a public repository after 60 days without commits. It emails a warning first, and "Enable workflow" on the Actions tab turns it back on.
+- To change the time, edit the `cron` line in `.github/workflows/daily-youtube-check.yml` (it is in UTC).
+
+### Adding a real AI-labeled video
+
+No real labeled page is in the tests yet (see "Not verified on a labeled page" above). To add one:
+
+1. Open a video that shows YouTube's AI label and press F5 on it. After clicking around YouTube, the page source still belongs to the first page you opened.
+2. Save it with Ctrl+S / Cmd+S, choosing "Webpage, HTML only".
+3. Turn it into a fixture:
+
+   ```bash
+   node tests/tools/make-fixture.js path/to/saved-page.html labeled-VIDEOID
+   ```
+
+   That writes `tests/fixtures/labeled-VIDEOID.json`. Every `labeled-*.json` becomes a unit test that the detector must flag, and the browser tests use it as their labeled page. The tool tells you whether the detector already recognizes it. If it doesn't, it lists the label-like text it found, so you know what to change in `detectAiLabel()`.
+4. Add the video ID to `tests/e2e/known-ai-videos.json`. From then on, the daily check fails if YouTube's live data for that video stops being detected, and it saves the page data with the run so the detector can be fixed.
 
 ## Files
 
@@ -154,5 +215,20 @@ extension/
     content.css     hidden / dimmed / debug-label styles
   popup/            popup.html, popup.css, popup.js
   icons/
-tests/              node --test unit tests; fixtures/ holds trimmed real watch-page data
+tests/
+  *.test.js         unit tests (node --test)
+  fixtures/         trimmed real watch-page data
+  e2e/
+    extension.test.js   browser tests on stand-in pages
+    mock-youtube.js     the stand-in pages
+    live-check.js       daily check against live YouTube
+    known-ai-videos.json  videos the daily check must detect as AI-labeled
+    harness.js          starts Chromium with the extension
+  tools/
+    make-fixture.js     saved watch page -> tests/fixtures/*.json
+.github/
+  workflows/tests.yml               unit + browser tests on pushes and PRs
+  workflows/daily-youtube-check.yml daily live check, issue + email on failure
+  scripts/daily-check-notify.sh     opens / comments on / closes that issue
+package.json        test tooling only (Playwright)
 ```

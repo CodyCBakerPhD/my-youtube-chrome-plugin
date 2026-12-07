@@ -113,3 +113,21 @@ test('the section is also found in the player response', () => {
   const player = { someContainer: { howThisWasMadeSectionViewModel: { bodyHeader: { content: 'Made with AI' } } } };
   assert.equal(detectAiLabel(null, player).ai, true);
 });
+
+// --- Real labeled pages ------------------------------------------------------
+// Each tests/fixtures/labeled-*.json is a trimmed real watch page that showed
+// YouTube's AI label. Make one with tests/tools/make-fixture.js.
+
+const labeledFixtures = fs.readdirSync(path.join(__dirname, 'fixtures')).filter((f) => /^labeled-.*\.json$/.test(f));
+
+if (!labeledFixtures.length) {
+  test.todo('real labeled page: none saved yet (see tests/tools/make-fixture.js)');
+}
+
+for (const name of labeledFixtures) {
+  test(`real labeled page: ${name} is flagged`, () => {
+    const f = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8'));
+    const verdict = detectAiLabel(f.ytInitialData || null, f.ytInitialPlayerResponse || null);
+    assert.equal(verdict.ai, true, f._note);
+  });
+}
