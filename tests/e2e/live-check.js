@@ -44,6 +44,7 @@ const checks = [];
 function record(name, status, summary, details = {}) {
   checks.push({ name, status, summary, details });
   console.log(`[${status.toUpperCase()}] ${name}: ${summary}`);
+  console.log(`  details: ${JSON.stringify(details)}`);
 }
 
 async function load(page, url) {
@@ -79,23 +80,30 @@ function linkedVideos(page, root) {
   }, root);
 }
 
-/** Exact view counts from YouTube's own data on the search page: { videoId: count }. */
+/**
+ * Exact view counts from YouTube's own data on the search page.
+ * Returns { counts: { videoId: count }, found: what the data held }.
+ */
 function exactCounts(page) {
   return page.evaluate(() => {
-    const out = {};
+    const counts = {};
+    const found = { pageData: !!window.ytInitialData, videoRenderer: 0, lockupViewModel: 0, withExactCount: 0 };
     const walk = (o, depth) => {
       if (!o || typeof o !== 'object' || depth > 40) return;
       if (Array.isArray(o)) return o.forEach((x) => walk(x, depth + 1));
+      if (o.lockupViewModel) found.lockupViewModel++;
       if (o.videoRenderer && o.videoRenderer.videoId) {
+        found.videoRenderer++;
         const v = o.videoRenderer;
-        const t = v.viewCountText ? v.viewCountText.simpleText || (v.viewCountText.runs || []).map((r) => r.text).join('') : '';
-        if (/^no views$/i.test(t.trim())) out[v.videoId] = 0;
-        else if (/views?$/i.test(t.trim()) && /\d/.test(t)) out[v.videoId] = Number(t.replace(/\D/g, ''));
+        const t = (v.viewCountText ? v.viewCountText.simpleText || (v.viewCountText.runs || []).map((r) => r.text).join('') : '').trim();
+        if (/^no views$/i.test(t)) counts[v.videoId] = 0;
+        else if (/views?$/i.test(t) && /\d/.test(t)) counts[v.videoId] = Number(t.replace(/\D/g, ''));
       }
       for (const k of Object.keys(o)) walk(o[k], depth + 1);
     };
     walk(window.ytInitialData, 0);
-    return out;
+    found.withExactCount = Object.keys(counts).length;
+    return { counts, found };
   });
 }
 
@@ -148,7 +156,8 @@ async function checkList(env, page, { name, root, compare }) {
   }
 
   if (compare) {
-    const exact = await exactCounts(page);
+    const { counts: exact, found } = await exactCounts(page);
+    details.youTubeData = found;
     const misread = [];
     let compared = 0;
     for (const i of read) {
@@ -161,6 +170,7 @@ async function checkList(env, page, { name, root, compare }) {
       if (!ok) misread.push(`${i.id}: read ${got.toLocaleString('en-US')}, YouTube says ${want.toLocaleString('en-US')}`);
     }
     details.comparedWithYouTubeData = compared;
+    details.misreadCount = misread.length;
     details.misread = misread.slice(0, 10);
     if (compared && misread.length / compared > MAX_MISREAD) {
       problems.push(`${misread.length} of ${compared} view counts disagree with YouTube's own data, e.g. ${misread[0]}`);
@@ -178,7 +188,14 @@ async function checkList(env, page, { name, root, compare }) {
   await H.setSettings(env, { debug: true });
 
   if (problems.length) return ['broken', problems.join('; '), details];
-  return ['pass', `handled ${covered.length}/${seen.linked.length} videos, read ${read.length} counts${details.comparedWithYouTubeData ? `, ${details.comparedWithYouTubeData - details.misread.length}/${details.comparedWithYouTubeData} match YouTube's data` : ''}, hiding works`, details];
+  let comparison = '';
+  if (compare && details.comparedWithYouTubeData) {
+    comparison = `, ${details.comparedWithYouTubeData - details.misreadCount}/${details.comparedWithYouTubeData} match YouTube's data`;
+  } else if (compare) {
+    // Not a failure: the extension reads the page, not this data. But say so.
+    comparison = `, counts not compared (YouTube's page data had ${details.youTubeData.withExactCount} exact counts${details.youTubeData.pageData ? '' : ', no ytInitialData'})`;
+  }
+  return ['pass', `handled ${covered.length}/${seen.linked.length} videos, read ${read.length} counts${comparison}, hiding works`, details];
 }
 
 async function checkSearch(env, page) {
