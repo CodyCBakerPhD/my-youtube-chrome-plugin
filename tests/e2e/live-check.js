@@ -16,7 +16,7 @@
 // longer match), blocked (YouTube refused or challenged this machine, so the
 // check could not run) or skipped.
 //
-// Exit code: 0 passed, 1 broken, 2 blocked (search could not be checked), 3 the check itself crashed.
+// Exit code: 0 passed, 1 broken, 2 blocked (search could not be checked), 3 a check crashed.
 // Writes result.json, summary.md and screenshots to the output directory.
 
 const fs = require('fs');
@@ -226,10 +226,16 @@ async function fetchWatch(page, id) {
   return { page: fromHtml(r.html), html: r.html };
 }
 
-async function checkAiData(page) {
+async function checkAiData(env) {
+  const page = await env.context.newPage();
   const problems = [];
   const notes = [];
   const details = {};
+
+  // The lookups go out from a plain youtube.com page (same origin and cookies as
+  // the extension's), one that has no scripts that could navigate mid-request.
+  const loaded = await load(page, `${ORIGIN}/robots.txt`);
+  if (loaded.blocked) return record('ai-data', 'skipped', `youtube.com blocked: ${loaded.blocked}`);
 
   const control = await fetchWatch(page, CONTROL_VIDEO);
   if (control.blocked) {
@@ -281,17 +287,28 @@ async function checkAiData(page) {
 }
 
 function overall() {
-  if (checks.some((c) => c.status === 'broken' || c.status === 'error')) return 'broken';
+  if (checks.some((c) => c.status === 'broken')) return 'broken';
   const search = checks.find((c) => c.name === 'search');
-  if (!search || search.status !== 'pass') return 'blocked';
+  if (!search || search.status === 'blocked') return 'blocked';
+  if (checks.some((c) => c.status === 'error')) return 'error';
   return 'pass';
+}
+
+/** Run one check; if it throws, record that check as an error and go on with the rest. */
+async function guarded(name, fn) {
+  try {
+    await fn();
+  } catch (err) {
+    record(name, 'error', `the check crashed: ${String((err && err.message) || err).split('\n')[0]}`);
+    console.error(err);
+  }
 }
 
 const MEANING = {
   pass: 'The extension works on today\'s YouTube.',
   broken: 'YouTube probably changed its pages, or the extension misbehaved. The details say which part of the extension to look at; screenshots and data are in this run\'s artifacts.',
   blocked: 'YouTube refused or challenged the machine running the check, so the extension could not be checked. This is not an extension bug. If it happens every day, the check needs to run somewhere else.',
-  error: 'The check itself crashed before it could finish. See the run log.',
+  error: 'A check crashed before it could finish (a bug in the check, not necessarily in the extension). See the run log.',
 };
 
 function writeResults(status, extra = {}) {
@@ -326,17 +343,15 @@ async function main() {
     await H.setSettings(env, { views: { enabled: true, threshold: HUGE, sidebar: true, home: true, search: true }, ai: { enabled: false }, debug: true });
     const page = await env.context.newPage();
     userAgent = await page.evaluate(() => navigator.userAgent);
-    await checkSearch(env, page);
-    await checkSidebar(env, page);
-    // Lookups go out from a YouTube page, like the extension's.
-    if (new URL(page.url()).hostname !== 'www.youtube.com') await load(page, ORIGIN + '/');
-    await checkAiData(page);
+    await guarded('search', () => checkSearch(env, page));
+    await guarded('sidebar', () => checkSidebar(env, page));
+    await guarded('ai-data', () => checkAiData(env));
   } finally {
     await env.close();
   }
   const status = overall();
   writeResults(status, { userAgent });
-  return { pass: 0, broken: 1, blocked: 2 }[status];
+  return { pass: 0, broken: 1, blocked: 2, error: 3 }[status];
 }
 
 main().then(

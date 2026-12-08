@@ -168,21 +168,25 @@ npx playwright install chromium
 It ends with one of three results:
 - **passed**;
 - **broken**: YouTube changed something, and the details name the part of `CONFIG` or the detector to look at;
-- **blocked**: YouTube refused the machine running the check, so nothing could be checked. That is not an extension bug.
+- **blocked**: YouTube refused the search page on 3 tries a minute apart, so the extension could not be checked. That is not an extension bug.
+
+If only the watch page is refused, the sidebar and AI-data checks are marked **skipped** and the run still passes, because the search check did run. The skips show in the run's summary on the Actions tab. They don't send an email.
 
 Screenshots and the result are saved with each run.
 
 ### Failure emails
 
-When the daily check fails (broken, blocked or crashed), the workflow opens an issue titled **"Daily YouTube check is failing"**, assigns it to the repository owner and @-mentions them. GitHub emails you about that. While the check keeps failing, the workflow adds one comment per day, and each comment is another email. When the check passes again, it comments and closes the issue. Your email address isn't stored anywhere in the repository; GitHub sends the notifications to your account.
+When the daily check fails (broken, blocked, crashed, or a setup step failed), the workflow emails you the same way as the historia repository does: the `dawidd6/action-send-mail` action, sending through Gmail's SMTP server. The subject says which kind of failure it was, for example `CI Failure: YouTube Filter Daily Check (blocked)`. The body has the check's summary and a link to the run. You get one email per failing day. Pull-request runs never send email.
 
-For the emails to arrive:
-- In [GitHub notification settings](https://github.com/settings/notifications), "Participating, @mentions and custom" must have **Email** ticked. It's on by default.
-- Your GitHub account's email address must be verified.
+It needs the same two repository secrets as historia. Secrets aren't shared between repositories, so add them to this one too: **Settings → Secrets and variables → Actions → New repository secret**:
+- `MAIL_USERNAME`: the Gmail address that sends the mail;
+- `MAIL_PASSWORD`: that account's app password.
+
+The recipient address is in `.github/workflows/daily-youtube-check.yml` (`to:`), as in historia.
 
 Also good to know:
 - **Scheduled runs only start once the workflow is on `main`.** After merging, you can start one straight away: Actions tab → "Daily YouTube check" → "Run workflow".
-- GitHub may also send its own "run failed" email for scheduled runs (the "Actions" section of the same settings page).
+- GitHub may also send its own "run failed" email for scheduled runs, depending on the "Actions" section of your [GitHub notification settings](https://github.com/settings/notifications).
 - GitHub pauses scheduled workflows in a public repository after 60 days without commits. It emails a warning first, and "Enable workflow" on the Actions tab turns it back on.
 - To change the time, edit the `cron` line in `.github/workflows/daily-youtube-check.yml` (it is in UTC).
 
@@ -228,7 +232,6 @@ tests/
     make-fixture.js     saved watch page -> tests/fixtures/*.json
 .github/
   workflows/tests.yml               unit + browser tests on pushes and PRs
-  workflows/daily-youtube-check.yml daily live check, issue + email on failure
-  scripts/daily-check-notify.sh     opens / comments on / closes that issue
+  workflows/daily-youtube-check.yml daily live check, email on failure
 package.json        test tooling only (Playwright)
 ```
