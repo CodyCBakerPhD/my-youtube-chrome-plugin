@@ -186,6 +186,7 @@ The recipient address is in `.github/workflows/daily-youtube-check.yml` (`to:`),
 
 Also good to know:
 - **Scheduled runs only start once the workflow is on `main`.** After merging, you can start one straight away: Actions tab → "Daily YouTube check" → "Run workflow".
+- **To test the email setup,** tick "Send the email even if the check passes" in that "Run workflow" form. You get an email with a subject starting "Test email:". If none arrives, the run's "NotifyOnFailure" job log shows the SMTP error.
 - GitHub may also send its own "run failed" email for scheduled runs, depending on the "Actions" section of your [GitHub notification settings](https://github.com/settings/notifications).
 - GitHub pauses scheduled workflows in a public repository after 60 days without commits. It emails a warning first, and "Enable workflow" on the Actions tab turns it back on.
 - To change the time, edit the `cron` line in `.github/workflows/daily-youtube-check.yml` (it is in UTC).
