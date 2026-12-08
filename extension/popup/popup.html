@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>YouTube Filter</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>YouTube Filter</h1>
+    <div id="stats" class="stats" aria-live="polite">
+      <div class="stats-main"><span id="stats-count">–</span> <span id="stats-label">hidden on this page</span></div>
+      <div id="stats-detail" class="stats-detail"></div>
+    </div>
+  </header>
+
+  <section>
+    <div class="section-head">
+      <h2>Minimum views</h2>
+      <label class="switch" title="Turn the views filter on or off">
+        <input type="checkbox" id="views-enabled">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <label class="field">
+      Hide videos with fewer than
+      <input type="number" id="views-threshold" min="0" step="100" inputmode="numeric">
+      views
+    </label>
+    <fieldset class="where">
+      <legend>Apply on</legend>
+      <label><input type="checkbox" id="views-sidebar"> Watch sidebar</label>
+      <label><input type="checkbox" id="views-home"> Home</label>
+      <label><input type="checkbox" id="views-search"> Search</label>
+    </fieldset>
+    <p class="hint">Live streams and upcoming premieres are never hidden by this filter.</p>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>AI-labeled videos</h2>
+      <label class="switch" title="Turn the AI-label filter on or off">
+        <input type="checkbox" id="ai-enabled">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <fieldset class="where">
+      <legend>Apply on</legend>
+      <label><input type="checkbox" id="ai-sidebar"> Watch sidebar</label>
+      <label><input type="checkbox" id="ai-home"> Home</label>
+      <label><input type="checkbox" id="ai-search"> Search</label>
+    </fieldset>
+    <fieldset class="mode">
+      <legend>While a video is being checked</legend>
+      <label><input type="radio" name="ai-mode" value="check-then-hide"> Show it, hide if labeled <span class="muted">(faster)</span></label>
+      <label><input type="radio" name="ai-mode" value="hide-until-checked"> Hide it until checked <span class="muted">(no flash)</span></label>
+    </fieldset>
+    <p class="hint">Each video's watch page is fetched once to read its label, then cached for 7 days.</p>
+    <label class="check"><input type="checkbox" id="ai-keywords-enabled"> Also hide titles containing these keywords</label>
+    <textarea id="ai-keywords" rows="4" spellcheck="false" placeholder="One keyword or phrase per line"></textarea>
+  </section>
+
+  <section class="footer">
+    <label class="check"><input type="checkbox" id="debug"> Debug: dim filtered videos and show why</label>
+    <div class="cache-row">
+      <span id="cache-info" class="muted"></span>
+      <button type="button" id="clear-cache">Clear AI cache</button>
+    </div>
+  </section>
+
+  <script src="../src/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
