@@ -1,7 +1,8 @@
 /*
  * States written by content.js on the element it hides (the item, or its
- * ytd-rich-item-renderer wrapper in grids). The "hide until checked" gate for
- * not-yet-seen items is generated in content.js from its CONFIG selectors.
+ * ytd-rich-item-renderer wrapper in grids; in the player, the tile). The
+ * "hide until checked" gate for not-yet-seen items is generated in content.js
+ * from its CONFIG selectors.
  */
 
 [data-ytf="hidden"] {
@@ -16,10 +17,16 @@
 /* Debug mode: dim filtered items and say why instead of hiding them. */
 html.ytf-debug [data-ytf="dim"],
 html.ytf-debug [data-ytf="checking"] {
-  position: relative !important;
   outline: 2px dashed #e53935;
   outline-offset: -2px;
   border-radius: 8px;
+}
+
+/* The reason label is placed against the item. Tiles of the older end screen
+   are positioned by the player (absolute), which serves just as well. */
+html.ytf-debug [data-ytf="dim"]:not(.ytp-videowall-still),
+html.ytf-debug [data-ytf="checking"]:not(.ytp-videowall-still) {
+  position: relative !important;
 }
 
 html.ytf-debug [data-ytf="checking"] {

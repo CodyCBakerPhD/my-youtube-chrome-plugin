@@ -11,6 +11,7 @@
     views: {
       enabled: true,
       threshold: 1000,
+      // "Watch page": the sidebar and the suggestions inside the player (end screen).
       sidebar: true,
       home: false,
       search: false,

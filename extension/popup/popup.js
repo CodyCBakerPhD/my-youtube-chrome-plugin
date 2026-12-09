@@ -96,7 +96,7 @@ async function refreshStats() {
   $('stats-label').textContent = r.debug ? 'flagged on this page (debug, dimmed)' : 'hidden on this page';
   const parts = [];
   if (!r.contexts.length) {
-    parts.push('Filters apply to the watch sidebar, home and search only.');
+    parts.push('Filters apply to watch pages, home and search only.');
   } else {
     if (h.total) parts.push(`views ${h.views} · AI label ${h.ai} · keyword ${h.keyword}`);
     if (h.pending) parts.push(`${h.pending} being checked`);

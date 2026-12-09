@@ -191,6 +191,133 @@ test('where filters apply: search off by default, home grid hides the whole tile
   });
 });
 
+// --- Suggestions inside the player (end screen, fullscreen grid) -----------------
+
+test('views filter: end-screen and fullscreen-grid tiles follow the watch-page setting', async () => {
+  const small = { id: id('p', 1), title: 'Small', views: '76', age: '1d ago' };
+  const endScreen = [
+    { id: id('p', 0), title: 'Big', views: '178K', age: '8h ago' },
+    small,
+    { id: id('p', 2), title: 'Exactly the threshold', views: '1K' },
+    { id: id('p', 3), title: 'No count shown', views: null, age: '2d ago' },
+    { id: id('p', 4), title: 'Nobody watched', views: 'No views' },
+    { id: id('p', 5), title: 'Live', views: '43 watching', age: null, live: true },
+    { id: id('p', 6), title: 'Live, marked only by the tile', views: '12', age: null, live: true },
+    { id: id('p', 7), title: 'A playlist', views: '5', list: true },
+    { id: id('p', 8), title: 'A mix', views: '5', mix: true },
+  ];
+  const fullscreenGrid = [small, { id: id('p', 9), title: 'Grid big', views: '2.2M' }];
+  const sidebar = [{ ...small, views: ['76 views', '76'] }, { id: id('p', 9), title: 'Grid big', views: ['2.2 million views', '2.2M'] }];
+  const site = makeSite({ pages: { '/watch': Y.watchPage('mainvideo01', sidebar, { endScreen, fullscreenGrid }) } });
+  await withBrowser(site, async (env) => {
+    await H.setSettings(env, { ai: { enabled: false } });
+    const page = await env.context.newPage();
+    await page.goto(ORIGIN + '/watch?v=mainvideo01');
+
+    // Playlists and mixes are skipped, so they carry no mark.
+    const items = byId(await waitMarked(page, '.html5-endscreen', endScreen.length - 2));
+    assert.deepEqual(hiddenIds(Object.values(items)), [small.id, endScreen[4].id].sort());
+    assert.equal(items[small.id].reason, '76 views < 1,000');
+    assert.equal(items[small.id].tag, 'a');
+    assert.equal(items[small.id].display, 'none');
+    assert.equal(items[endScreen[4].id].reason, '0 views < 1,000');
+    for (const v of [endScreen[0], endScreen[2], endScreen[3], endScreen[5], endScreen[6]]) {
+      assert.equal(items[v.id].state, 'ok', v.title);
+      assert.notEqual(items[v.id].display, 'none', v.title);
+    }
+    assert.equal(items[endScreen[7].id], undefined, 'playlist tile is left alone');
+    assert.equal(items[endScreen[8].id], undefined, 'mix tile is left alone');
+
+    const grid = await waitMarked(page, '.ytp-fullscreen-grid', fullscreenGrid.length);
+    assert.deepEqual(hiddenIds(grid), [small.id]);
+
+    // The popup counts videos, not tiles: "Small" is hidden in three places.
+    const stats = await H.getStats(env);
+    assert.deepEqual(stats.contexts, ['sidebar', 'endscreen']);
+    assert.equal(stats.hidden.total, 2);
+    assert.equal(stats.hidden.views, 2);
+
+    await H.setSettings(env, { views: { sidebar: false } });
+    const off = await waitMarked(page, '.html5-video-player', endScreen.length - 2 + fullscreenGrid.length, (all) => all.every((i) => i.state === 'ok'));
+    assert.ok(off.every((i) => i.display !== 'none'));
+  });
+});
+
+test('end screen: tiles the player reuses for other videos are checked again', async () => {
+  const endScreen = [
+    { id: id('r', 1), title: 'Small', views: '76', age: '1d ago' },
+    { id: id('r', 2), title: 'Big', views: '10K', age: '2h ago' },
+  ];
+  const site = makeSite({ pages: { '/watch': Y.watchPage('mainvideo01', [], { endScreen }) } });
+  await withBrowser(site, async (env) => {
+    await H.setSettings(env, { ai: { enabled: false } });
+    const page = await env.context.newPage();
+    await page.goto(ORIGIN + '/watch?v=mainvideo01');
+    let items = byId(await waitMarked(page, '.html5-endscreen', 2));
+    assert.equal(items[endScreen[0].id].state, 'hidden');
+    assert.equal(items[endScreen[1].id].state, 'ok');
+
+    // The player keeps its tiles and rewrites their link and text for the next video.
+    const next = [{ id: id('r', 3), views: '3.4M • 4y ago' }, { id: id('r', 4), views: '9 • 5mo ago' }];
+    await page.evaluate((next) => {
+      document.querySelectorAll('.html5-endscreen .ytp-modern-videowall-still').forEach((a, i) => {
+        a.setAttribute('href', 'https://www.youtube.com/watch?v=' + next[i].id);
+        a.querySelector('.ytp-modern-videowall-still-view-count-and-date-info').textContent = next[i].views;
+      });
+    }, next);
+    items = byId(await waitMarked(page, '.html5-endscreen', 2, (all) => byId(all)[next[1].id] && byId(all)[next[1].id].state === 'hidden'));
+    assert.equal(items[next[0].id].state, 'ok');
+    assert.notEqual(items[next[0].id].display, 'none');
+    assert.equal(items[next[1].id].reason, '9 views < 1,000');
+  });
+});
+
+test('end screen, older layout: the count is read from "Channel • count"', async () => {
+  const oldEndScreen = [
+    { id: id('o', 1), title: 'Big', views: '79M' },
+    { id: id('o', 2), title: 'Small', views: '512' },
+    { id: id('o', 3), title: 'Channel named like a number, no count', channel: '404', views: null },
+    { id: id('o', 4), title: 'Count spelled out', views: '1.2K views' },
+    { id: id('o', 5), title: 'Live', views: '7 watching', live: true },
+  ];
+  const site = makeSite({ pages: { '/watch': Y.watchPage('mainvideo01', [], { oldEndScreen }) } });
+  await withBrowser(site, async (env) => {
+    await H.setSettings(env, { ai: { enabled: false } });
+    const page = await env.context.newPage();
+    await page.goto(ORIGIN + '/watch?v=mainvideo01');
+    const items = byId(await waitMarked(page, '.html5-endscreen', oldEndScreen.length));
+    assert.deepEqual(hiddenIds(Object.values(items)), [oldEndScreen[1].id]);
+    assert.equal(items[oldEndScreen[1].id].reason, '512 views < 1,000');
+
+    // Debug mode must not move these tiles: the player positions each one itself.
+    await H.setSettings(env, { debug: true });
+    await waitMarked(page, '.html5-endscreen', oldEndScreen.length, (all) => byId(all)[oldEndScreen[1].id].state === 'dim');
+    const position = await page.evaluate(() => getComputedStyle(document.querySelector('.ytp-videowall-still[data-ytf="dim"]')).position);
+    assert.equal(position, 'absolute');
+  });
+});
+
+test('AI filter: a video in the sidebar and on the end screen is looked up once and hidden in both', async () => {
+  const videos = normalVideos('z', 3);
+  const labeled = videos[1].id;
+  const sidebar = [videos[0], videos[1]].map((v) => ({ ...v, views: ['500 thousand views', '500K'] }));
+  const endScreen = [videos[1], videos[2]];
+  const site = makeSite({ pages: { '/watch': Y.watchPage('mainvideo01', sidebar, { endScreen }) }, lookup: (v) => ({ labeled: v === labeled, delay: 300 }) });
+  await withBrowser(site, async (env) => {
+    const page = await env.context.newPage();
+    await page.goto(ORIGIN + '/watch?v=mainvideo01');
+    const tiles = byId(await waitMarked(page, '.html5-endscreen', 2, (all) => all.every((i) => i.state === 'ok' || i.state === 'hidden') && all.some((i) => i.state === 'hidden')));
+    assert.equal(tiles[labeled].state, 'hidden');
+    assert.equal(tiles[labeled].type, 'ai');
+    assert.equal(tiles[videos[2].id].state, 'ok');
+    const side = byId(await waitMarked(page, 'ytd-watch-next-secondary-results-renderer', 2, (all) => all.some((i) => i.state === 'hidden')));
+    assert.equal(side[labeled].state, 'hidden');
+    await H.waitFor(() => site.log.active === 0, { message: 'lookups to finish' });
+    assert.deepEqual([...site.log.lookups].sort(), videos.map((v) => v.id).sort(), 'one lookup per video');
+    assert.equal((await H.getStats(env)).hidden.ai, 1, 'counted once');
+  });
+});
+
 // --- AI label filter ----------------------------------------------------------
 
 test('AI filter (check, then hide): labeled videos hidden, others shown, results cached', async () => {
@@ -366,7 +493,7 @@ test('items added while scrolling and pages changed in-app are filtered', async 
     const side = await waitMarked(page, 'ytd-watch-next-secondary-results-renderer', 1);
     assert.equal(side[0].state, 'hidden');
     const stats = await H.getStats(env);
-    assert.deepEqual(stats.contexts, ['sidebar']);
+    assert.deepEqual(stats.contexts, ['sidebar', 'endscreen']);
     assert.equal(stats.hidden.total, 1, 'the count covers the page being shown');
   });
 });

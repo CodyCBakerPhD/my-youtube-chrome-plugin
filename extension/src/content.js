@@ -1,8 +1,8 @@
 /*
  * YouTube Filter: content script.
  *
- * Hides list items (watch-page sidebar, home feed, search results) that have
- * too few views or that YouTube has labeled as AI-generated/altered.
+ * Hides list items (watch-page sidebar and end screen, home feed, search results)
+ * that have too few views or that YouTube has labeled as AI-generated/altered.
  * Depends on viewcount.js, ai-detect.js and settings.js (loaded first, same world).
  */
 (function () {
@@ -15,11 +15,16 @@
   // ===========================================================================
   const CONFIG = {
     // Where each filter applies. `path` is matched against location.pathname
-    // to decide which context is on screen; `root` contains that context's items.
+    // to decide which context is on screen; `root` contains that context's items;
+    // `setting` is the "Apply on" checkbox (settings.views / settings.ai) that turns it on.
     contexts: [
-      { name: 'sidebar', path: /^\/watch\/?$/, root: 'ytd-watch-next-secondary-results-renderer' },
-      { name: 'home', path: /^\/$/, root: 'ytd-browse[page-subtype="home"]' },
-      { name: 'search', path: /^\/results\/?$/, root: 'ytd-search' },
+      { name: 'sidebar', setting: 'sidebar', path: /^\/watch\/?$/, root: 'ytd-watch-next-secondary-results-renderer' },
+      // Suggestions drawn inside the player: the grid shown when a video ends and
+      // the "more videos" grid in fullscreen. They repeat the sidebar's videos,
+      // so they follow the same checkbox.
+      { name: 'endscreen', setting: 'sidebar', path: /^\/watch\/?$/, root: '.html5-video-player' },
+      { name: 'home', setting: 'home', path: /^\/$/, root: 'ytd-browse[page-subtype="home"]' },
+      { name: 'search', setting: 'search', path: /^\/results\/?$/, root: 'ytd-search' },
     ],
 
     // One element per video. When matches nest, the outermost one is used.
@@ -32,15 +37,23 @@
       'ytm-shorts-lockup-view-model-v2', // Shorts shelves (current)
       'ytm-shorts-lockup-view-model',    // Shorts shelves (current, inner/standalone)
       'ytd-reel-item-renderer',          // Shorts shelves (older layout)
+      '.ytp-modern-videowall-still',     // player: end screen + fullscreen grid (current)
+      '.ytp-videowall-still',            // player: end screen (older layout)
     ],
 
     // If an item sits inside one of these, hide that wrapper instead (so grids reflow).
     hideWrapper: 'ytd-rich-item-renderer',
 
-    // Inside an item: present on playlists / mixes (not single videos). Those are skipped.
-    notAVideo: 'yt-collection-thumbnail-view-model, yt-collections-stack, .ytCollectionsStackHost',
+    // On or inside an item: present on playlists / mixes (not single videos). Those are skipped.
+    notAVideo: [
+      'yt-collection-thumbnail-view-model',
+      'yt-collections-stack',
+      '.ytCollectionsStackHost',
+      '[data-is-list="true"]', // player tiles
+      '[data-is-mix="true"]',
+    ].join(', '),
 
-    // Links that carry the video ID.
+    // Links that carry the video ID (a player tile is itself the link).
     videoLink: 'a[href*="/watch?v="], a[href^="/shorts/"]',
     // Lockup host carries "content-id-<videoId>" as a class (fallback for the ID).
     contentIdClass: /(?:^|\s)content-id-([\w-]{11})(?:\s|$)/,
@@ -53,6 +66,8 @@
       '#video-title',
       '.shortsLockupViewModelHostMetadataTitle a',
       'h3[title]',
+      '.ytp-modern-videowall-still-info-title',
+      '.ytp-videowall-still-info-title',
     ].join(', '),
 
     // Text that may hold the view count. aria-label is read before text
@@ -67,10 +82,20 @@
       '#metadata-line span',
     ].join(', '),
 
+    // Player tiles put several facts in one element, joined by a bullet:
+    //   "76 • 1d ago"           current layout: count, age
+    //   "Some Channel • 1.2M"   older layout: channel, count
+    // `bareFrom` is the first part that may be a lone count; parts before it are names.
+    joinedMetadata: [
+      { selector: '.ytp-modern-videowall-still-view-count-and-date-info', bareFrom: 0 },
+      { selector: '.ytp-videowall-still-info-author', bareFrom: 1 },
+    ],
+    joinedDelimiter: /\s*•\s*/,
+
     // Thumbnail badges: their text ("Upcoming") is also fed to the parser.
     thumbnailBadges: 'badge-shape, ytd-thumbnail-overlay-time-status-renderer',
 
-    // Markers of a live stream / upcoming premiere. These items are never hidden by the views filter.
+    // Markers of a live stream / upcoming premiere, on or inside an item. These items are never hidden by the views filter.
     live: [
       'badge-shape.ytBadgeShapeThumbnailLive',
       'badge-shape.ytBadgeShapeLive',
@@ -78,6 +103,7 @@
       '.badge-style-type-live-now-alpha',
       '.badge-style-type-live-now',
       'ytd-thumbnail-overlay-time-status-renderer[overlay-style="LIVE"]',
+      '[data-is-live="true"]', // player tiles
     ].join(', '),
     upcoming: [
       'ytd-thumbnail-overlay-time-status-renderer[overlay-style="UPCOMING"]',
@@ -139,8 +165,13 @@
     }
   }
 
+  /** True if the item itself, or something inside it, matches. */
+  function has(item, selector) {
+    return item.matches(selector) || !!item.querySelector(selector);
+  }
+
   function readVideoId(item) {
-    const a = item.querySelector(CONFIG.videoLink);
+    const a = item.matches(CONFIG.videoLink) ? item : item.querySelector(CONFIG.videoLink);
     const fromLink = a && videoIdFromHref(a.getAttribute('href'));
     if (fromLink) return fromLink;
     const host = item.querySelector('[class*="content-id-"]');
@@ -156,31 +187,38 @@
 
   /** Decide views / live / upcoming / unknown for one item from its DOM. */
   function readViews(item) {
-    if (item.querySelector(CONFIG.live)) return { kind: 'live', count: null };
-    if (item.querySelector(CONFIG.upcoming)) return { kind: 'upcoming', count: null };
+    if (has(item, CONFIG.live)) return { kind: 'live', count: null };
+    if (has(item, CONFIG.upcoming)) return { kind: 'upcoming', count: null };
 
     const locale = document.documentElement.lang || 'en';
+    // { text, bare }: `bare` marks text from a slot that can hold the count.
     const texts = [];
     for (const el of item.querySelectorAll(CONFIG.metadataText)) {
       const label = el.getAttribute('aria-label');
-      if (label) texts.push(label);
-      texts.push(el.textContent);
+      if (label) texts.push({ text: label });
+      texts.push({ text: el.textContent, bare: true });
     }
-    for (const el of item.querySelectorAll(CONFIG.thumbnailBadges)) texts.push(el.textContent);
+    for (const joined of CONFIG.joinedMetadata) {
+      for (const el of item.querySelectorAll(joined.selector)) {
+        el.textContent.split(CONFIG.joinedDelimiter).forEach((text, i) => texts.push({ text, bare: i >= joined.bareFrom }));
+      }
+    }
+    for (const el of item.querySelectorAll(CONFIG.thumbnailBadges)) texts.push({ text: el.textContent });
 
     let special = null;
     for (const t of texts) {
-      const r = YTF.parseViewCount(t, { locale });
+      const r = YTF.parseViewCount(t.text, { locale });
       // A view count anywhere wins: a channel called "Upcoming ..." must not exempt its videos.
       if (r.kind === 'views') return r;
       if (r.kind === 'live' || r.kind === 'upcoming') special = special || r;
     }
     if (special) return special;
 
-    // Search results show only "72K" in the first metadata slot. Accept a bare
-    // count, but only from the metadata elements (never titles or badges).
-    for (const el of item.querySelectorAll(CONFIG.metadataText)) {
-      const r = YTF.parseViewCount(el.textContent, { locale, allowBare: true });
+    // Search results and player tiles show only "72K". Accept a bare count,
+    // but only from the slots that hold counts (never titles, names or badges).
+    for (const t of texts) {
+      if (!t.bare) continue;
+      const r = YTF.parseViewCount(t.text, { locale, allowBare: true });
       if (r.kind === 'views') return r;
     }
     return { kind: 'unknown', count: null };
@@ -220,7 +258,7 @@
   class RetryableError extends Error {}
 
   function aiNeeded() {
-    return settings.ai.enabled && CONFIG.contexts.some((c) => settings.ai[c.name]);
+    return settings.ai.enabled && CONFIG.contexts.some((c) => settings.ai[c.setting]);
   }
 
   function queuePaused() {
@@ -392,13 +430,13 @@
    * Returns { hide, pending, checking, type, reason } (or { skip }) for one item.
    * With allowLookup=false (items on pages that aren't shown) no new AI lookup is started.
    */
-  function evaluate(item, ctxName, allowLookup) {
-    if (item.querySelector(CONFIG.notAVideo)) return { skip: true };
+  function evaluate(item, ctx, allowLookup) {
+    if (has(item, CONFIG.notAVideo)) return { skip: true };
     const id = readVideoId(item);
     if (!id) return { skip: true };
 
     const v = settings.views;
-    if (v.enabled && v[ctxName]) {
+    if (v.enabled && v[ctx.setting]) {
       const r = readViews(item);
       if (r.kind === 'views' && r.count < v.threshold) {
         return { hide: true, type: 'views', reason: `${formatNum(r.count)} views < ${formatNum(v.threshold)}` };
@@ -406,7 +444,7 @@
     }
 
     const a = settings.ai;
-    if (a.enabled && a[ctxName]) {
+    if (a.enabled && a[ctx.setting]) {
       if (CONFIG.aiListBadge && item.querySelector(CONFIG.aiListBadge)) {
         return { hide: true, type: 'ai', reason: 'AI badge on item' };
       }
@@ -486,7 +524,7 @@
         for (const item of findItems(root)) {
           // Items on pages that are not shown keep their marks but cause no lookups.
           if (!active && !item.hasAttribute(ATTR_SEEN)) continue;
-          const result = evaluate(item, ctx.name, active);
+          const result = evaluate(item, ctx, active);
           if (result.skip) {
             item.setAttribute(ATTR_SEEN, '');
             unmark(hideTargetFor(item));
@@ -507,15 +545,25 @@
 
   function countHidden() {
     const counts = { total: 0, views: 0, ai: 0, keyword: 0, pending: 0 };
+    // A video listed twice (sidebar and end screen) is counted once.
+    const counted = new Set();
     for (const ctx of activeContexts()) {
       for (const root of document.querySelectorAll(ctx.root)) {
         for (const el of root.querySelectorAll(`[${ATTR}]`)) {
           const s = el.getAttribute(ATTR);
-          if (s === 'hidden' || s === 'dim') {
+          const hidden = s === 'hidden' || s === 'dim';
+          if (!hidden && s !== 'pending' && s !== 'checking') continue;
+          const id = readVideoId(el);
+          if (id) {
+            const key = (hidden ? 'h:' : 'p:') + id;
+            if (counted.has(key)) continue;
+            counted.add(key);
+          }
+          if (hidden) {
             counts.total++;
             const t = el.getAttribute(ATTR_TYPE);
             if (t in counts) counts[t]++;
-          } else if (s === 'pending' || s === 'checking') counts.pending++;
+          } else counts.pending++;
         }
       }
     }
@@ -533,7 +581,7 @@
       const gate =
         !settings.debug &&
         settings.ai.enabled &&
-        settings.ai[ctx.name] &&
+        settings.ai[ctx.setting] &&
         settings.ai.mode === 'hide-until-checked';
       html.classList.toggle('ytf-gate-' + ctx.name, gate);
     }

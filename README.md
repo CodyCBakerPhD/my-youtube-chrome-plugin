@@ -26,9 +26,9 @@ Click the toolbar icon to open the popup. Changes apply immediately, with no pag
 | --- | --- | --- |
 | Minimum views: on/off | on | Hide videos with fewer views than the threshold. |
 | Threshold | 1,000 | The minimum view count. |
-| Apply on: Watch sidebar / Home / Search | sidebar only | Where the views filter runs. |
+| Apply on: Watch page / Home / Search | watch page only | Where the views filter runs. "Watch page" is the sidebar next to a video plus the suggestions the player itself shows: the grid when a video ends, and the "more videos" grid in fullscreen. |
 | AI-labeled videos: on/off | on | Hide videos YouTube has labeled as AI-generated or altered. |
-| Apply on: Watch sidebar / Home / Search | sidebar only | Where the AI filter runs. Each video it checks costs one page fetch, so turning on Home and Search means more fetches. |
+| Apply on: Watch page / Home / Search | watch page only | Where the AI filter runs. Each video it checks costs one page fetch, so turning on Home and Search means more fetches. |
 | While a video is being checked | Show it, hide if labeled | "Hide it until checked" keeps items invisible until their check returns: no flash of AI videos, but lists fill in more slowly. |
 | Title keywords | off | Also hide videos whose title contains one of your keywords (one per line, case-insensitive, whole words, e.g. `#ai`, `AI generated`). No fetch needed. |
 | Debug | off | Instead of hiding, dim filtered videos and label each with the reason (e.g. "Filtered: 532 views < 1,000"). Items being checked get a blue outline. |
@@ -41,6 +41,7 @@ Settings are stored in `chrome.storage.sync` (they follow your Chrome profile). 
 
 - Live streams ("1.2K watching") and upcoming premieres or streams ("Scheduled for ...", "12 waiting") are never hidden by the views filter.
 - The video you are watching is never touched; only list items are.
+- The "Up next" card that counts down to the next video when autoplay is on. Hiding the card would not stop that video from playing.
 - Playlists and mixes are skipped.
 - If a view count can't be read, or an AI check fails, the video stays visible.
 
@@ -53,6 +54,7 @@ Settings are stored in `chrome.storage.sync` (they follow your Chrome profile). 
 - visible text: `1.2K views`, `3M views`, `1,234 views`, `No views`, `1.9B views`
 - the accessibility label on newer items: `670 thousand views`, `1.9 million views`
 - the bare count in search results: `72K` (accepted only from the metadata slot that holds views)
+- the bare count on the player's end-screen tiles: `76 • 1d ago` (count, then age)
 - live (`43 watching`) and upcoming (`Scheduled for ...`, `Premieres in ...`, `12 waiting`) are recognized and exempt
 
 English is supported. Each language is one entry in the `LOCALES` table at the top of the file (number separators, multiplier words such as `K`/`thousand`, and the words for views/watching/waiting). To add one, copy the `en` entry, translate it, and register it under its language code. Pages in an unsupported language parse nothing, so nothing gets hidden by the views filter.
@@ -105,7 +107,7 @@ It ignores the words "AI" in titles, hashtags, and YouTube's own "AI-generated v
 
 It prints every field path that mentions AI, synthetic or altered content, skipping the recommendations. If the label lives somewhere other than the two places above, adjust `AI_RULES` / `detectAiLabel()` in `ai-detect.js`. Then save that page as a test (see [Adding a real AI-labeled video](#adding-a-real-ai-labeled-video)).
 
-**Cost.** Each check downloads one watch page (about 1.3–1.5 MB). A watch page's sidebar is about 20 checks the first time, then cached. That's why the AI filter defaults to the sidebar only. YouTube may rate-limit heavy use, and the extension backs off when it does. A much lighter option would be the `youtubei/v1/next` API with a field mask (about 1 KB per video). I didn't use it because the brief asked for the watch page.
+**Cost.** Each check downloads one watch page (about 1.3–1.5 MB). A watch page's sidebar is about 20 checks the first time, then cached. That's why the AI filter defaults to the watch page only. The end screen repeats videos from the sidebar (all 12 of 12 on the page I looked at), so it adds few checks or none. YouTube may rate-limit heavy use, and the extension backs off when it does. A much lighter option would be the `youtubei/v1/next` API with a field mask (about 1 KB per video). I didn't use it because the brief asked for the watch page.
 
 **Title keywords** (optional, off by default) are matched locally against titles, with no fetch: case-insensitive, whole words, so `#ai` doesn't match `#aircraft`.
 
@@ -118,6 +120,7 @@ YouTube is a single-page app and adds items as you scroll. The content script us
 All YouTube selectors are in the `CONFIG` object at the top of `extension/src/content.js`. They were checked against live pages in December 2026:
 
 - Watch sidebar: `ytd-watch-next-secondary-results-renderer` containing `yt-lockup-view-model` items (the older `ytd-compact-video-renderer` is still supported).
+- Suggestions inside the player (`.html5-video-player`): `a.ytp-modern-videowall-still` tiles, which the player uses for both the end screen (`.html5-endscreen`) and the fullscreen grid (`.ytp-fullscreen-grid`). A hidden tile's place is taken by the next suggestion. The older end screen's `a.ytp-videowall-still` tiles are supported from the player's source code only: YouTube did not serve me that layout, and since the player positions those tiles itself, a hidden one leaves a gap.
 - Home: `ytd-browse[page-subtype="home"]` with `ytd-rich-item-renderer` wrapping `yt-lockup-view-model` (older: `ytd-rich-grid-media`).
 - Search: `ytd-search` with `ytd-video-renderer` items, plus Shorts shelves (`ytm-shorts-lockup-view-model-v2`).
 
@@ -153,14 +156,14 @@ npx playwright install chromium
 **Unit tests** (`tests/*.test.js`) cover the view-count parser (sample strings copied from real pages), title-keyword matching, JSON extraction from watch-page HTML, and the AI-label detector (with trimmed real watch pages in `tests/fixtures/`).
 
 **Browser tests** (`tests/e2e/extension.test.js`) start Chromium with the extension loaded and open stand-in YouTube pages (`tests/e2e/mock-youtube.js`, copied from YouTube's markup of December 2026). Nothing goes to the network: page loads and the extension's AI lookups are answered by the test, so the results are the same every run. They check:
-- the views filter on search results, Shorts, the watch sidebar and the home grid;
+- the views filter on search results, Shorts, the watch sidebar, the player's end screen and fullscreen grid, and the home grid;
 - that live streams, premieres and videos with no count are never hidden;
 - debug mode, and that settings changes apply without a reload;
 - the AI filter: labeled videos hidden, results cached, at most 3 lookups at a time, "hide until checked" showing nothing before its check, and failed lookups (429, the "unusual traffic" redirect, 403) leaving videos visible;
 - the keyword list, videos added while scrolling, in-app navigation, and the popup (hidden count, saving settings).
 
 **Live YouTube check** (`tests/e2e/live-check.js`) loads the extension and opens a real search page and a real watch page. It checks that:
-- the extension handles the videos on each page;
+- the extension handles the videos on each page, including the player's suggestion tiles when the player has drawn them (the current player draws them at page load for its fullscreen grid; the end screen proper needs a video to finish, which the check can't do);
 - the view counts it reads agree with the exact counts in YouTube's own page data, allowing for YouTube's rounding;
 - hiding works;
 - the watch-page data still has what the AI detector reads, an ordinary video is not flagged, and every video in `tests/e2e/known-ai-videos.json` is.
@@ -170,7 +173,7 @@ It ends with one of three results:
 - **broken**: YouTube changed something, and the details name the part of `CONFIG` or the detector to look at;
 - **blocked**: YouTube refused the search page on 3 tries a minute apart, so the extension could not be checked. That is not an extension bug.
 
-If only the watch page is refused, the sidebar and AI-data checks are marked **skipped** and the run still passes, because the search check did run. The skips show in the run's summary on the Actions tab. They don't send an email.
+If only the watch page is refused, the sidebar, end-screen and AI-data checks are marked **skipped** and the run still passes, because the search check did run. The skips show in the run's summary on the Actions tab. They don't send an email.
 
 Screenshots and the result are saved with each run.
 
