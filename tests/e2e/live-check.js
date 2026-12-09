@@ -9,6 +9,8 @@
 //   search   A search results page: the extension finds the videos, reads view
 //            counts that agree with YouTube's own page data, and hides them.
 //   sidebar  The same on a watch page's sidebar (yt-lockup-view-model).
+//   endscreen  The same on the suggestion tiles the player draws (end screen,
+//            fullscreen grid), when the player has drawn them without playing.
 //   ai-data  The watch-page data the AI filter reads is still there, an ordinary
 //            video is not flagged, and every video in known-ai-videos.json is.
 //
@@ -31,6 +33,7 @@ const QUERIES = ['how to bake bread', 'beginner guitar lesson', 'space documenta
 const CONTROL_VIDEO = 'jNQXAC9IVRw'; // "Me at the zoo", the first YouTube video: not AI-labeled.
 const KNOWN_AI = (require('./known-ai-videos.json').videos || []).filter((v) => /^[\w-]{11}$/.test(v));
 const HUGE = 1e15; // threshold that every real view count is below
+const PLAYER = '.html5-video-player';
 const SEARCH_ATTEMPTS = 3;
 
 // Pass marks. Lists also hold playlists, mixes and channels, which the
@@ -107,13 +110,21 @@ function exactCounts(page) {
   });
 }
 
-/** One list (search results or sidebar): coverage, count reading, hiding. */
-async function checkList(env, page, { name, root, compare }) {
+/**
+ * One list (search results, sidebar or player tiles): coverage, count reading, hiding.
+ * `only` limits the list to these video IDs (the player also links to other things).
+ */
+async function checkList(env, page, { name, root, compare, only }) {
   const details = {};
+  const look = async () => {
+    const s = await linkedVideos(page, root);
+    if (only) s.linked = s.linked.filter((id) => only.includes(id));
+    return s;
+  };
   let seen;
   const end = Date.now() + 30000;
   do {
-    seen = await linkedVideos(page, root);
+    seen = await look();
     if (seen.linked.length >= MIN_LINKED) break;
     await H.sleep(1000);
   } while (Date.now() < end);
@@ -131,7 +142,7 @@ async function checkList(env, page, { name, root, compare }) {
   let stableSince = Date.now();
   while (Date.now() - stableSince < 2500 && Date.now() < end + 15000) {
     await H.sleep(500);
-    const now = await linkedVideos(page, root);
+    const now = await look();
     if (now.linked.length !== seen.linked.length) stableSince = Date.now();
     seen = now;
   }
@@ -152,7 +163,7 @@ async function checkList(env, page, { name, root, compare }) {
     problems.push(`handled only ${covered.length} of ${seen.linked.length} videos (CONFIG.items / CONFIG.videoLink in content.js)`);
   }
   if (details.parsed < MIN_PARSED) {
-    problems.push(`read a view count for only ${read.length} of ${items.length} videos (CONFIG.metadataText, or the parser in viewcount.js)`);
+    problems.push(`read a view count for only ${read.length} of ${items.length} videos (CONFIG.metadataText / CONFIG.joinedMetadata, or the parser in viewcount.js)`);
   }
 
   if (compare) {
@@ -218,12 +229,45 @@ async function checkSearch(env, page) {
   record('search', ...last);
 }
 
+/** Returns true if the watch page loaded (the end-screen check then uses the same page). */
 async function checkSidebar(env, page) {
   const loaded = await load(page, `${ORIGIN}/watch?v=${CONTROL_VIDEO}`);
-  if (loaded.blocked) return record('sidebar', 'skipped', `watch page blocked: ${loaded.blocked}`);
+  if (loaded.blocked) {
+    record('sidebar', 'skipped', `watch page blocked: ${loaded.blocked}`);
+    return false;
+  }
   const [status, summary, details] = await checkList(env, page, { name: 'sidebar', root: 'ytd-watch-next-secondary-results-renderer', compare: false });
   await page.screenshot({ path: path.join(OUT, 'sidebar.png') }).catch(() => {});
   record('sidebar', status === 'blocked' ? 'skipped' : status, summary, details);
+  return true;
+}
+
+/** The videos YouTube's page data gives the player for its end screen. */
+function endScreenVideos(page) {
+  return page.evaluate(() => {
+    const overlay = ((window.ytInitialData || {}).playerOverlays || {}).playerOverlayRenderer || {};
+    const results = ((overlay.endScreen || {}).watchNextEndScreenRenderer || {}).results || [];
+    return results.map((r) => r.endScreenVideoRenderer && r.endScreenVideoRenderer.videoId).filter(Boolean);
+  });
+}
+
+/**
+ * The suggestion tiles inside the player. The end screen itself appears only
+ * when a video ends, and this check cannot play one. But the current player
+ * draws the same tiles for its fullscreen grid as soon as the page loads; when
+ * it has, they are checked like any other list. Which videos to expect comes
+ * from YouTube's page data, so renamed tiles show up as "not handled".
+ */
+async function checkEndscreen(env, page, watchLoaded) {
+  if (!watchLoaded) return record('endscreen', 'skipped', 'the watch page did not load');
+  const ids = await endScreenVideos(page);
+  if (ids.length < MIN_LINKED) return record('endscreen', 'skipped', `YouTube's page data lists ${ids.length} end-screen videos`, { endScreenVideos: ids.length });
+  const drawn = (await linkedVideos(page, PLAYER)).linked.filter((id) => ids.includes(id));
+  if (drawn.length < MIN_LINKED) {
+    return record('endscreen', 'skipped', `the player has drawn ${drawn.length} of its ${ids.length} suggestion tiles; it draws the rest when a video ends, which this check cannot reach`, { endScreenVideos: ids.length });
+  }
+  const [status, summary, details] = await checkList(env, page, { name: 'endscreen', root: PLAYER, compare: false, only: ids });
+  record('endscreen', status === 'blocked' ? 'skipped' : status, summary, details);
 }
 
 /** Fetch a watch page the way the extension does (same origin, no redirects). */
@@ -361,7 +405,11 @@ async function main() {
     const page = await env.context.newPage();
     userAgent = await page.evaluate(() => navigator.userAgent);
     await guarded('search', () => checkSearch(env, page));
-    await guarded('sidebar', () => checkSidebar(env, page));
+    let watchLoaded = false;
+    await guarded('sidebar', async () => {
+      watchLoaded = await checkSidebar(env, page);
+    });
+    await guarded('endscreen', () => checkEndscreen(env, page, watchLoaded));
     await guarded('ai-data', () => checkAiData(env));
   } finally {
     await env.close();

@@ -134,8 +134,9 @@ async function readLocalStorageArea(env) {
 function markedItems(page, root) {
   return page.evaluate((root) => {
     const out = [];
+    const link = 'a[href*="/watch?v="], a[href^="/shorts/"]';
     for (const el of document.querySelectorAll(`${root} [data-ytf]`)) {
-      const a = el.querySelector('a[href*="/watch?v="], a[href^="/shorts/"]');
+      const a = el.matches(link) ? el : el.querySelector(link); // a player tile is itself the link
       const href = a ? a.getAttribute('href') : '';
       const id = href.startsWith('/shorts/') ? href.slice(8, 19) : new URL(href, location.origin).searchParams.get('v');
       const cs = getComputedStyle(el);

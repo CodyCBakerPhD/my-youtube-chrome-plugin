@@ -3,7 +3,8 @@
 // offline and give the same result every time.
 //
 // The markup copies what YouTube served on 2026-12-06 (tag names, class names,
-// attributes and text formats), cut down to the parts the extension reads.
+// attributes and text formats; the player's tiles on 2026-12-09), cut down to
+// the parts the extension reads.
 // If YouTube changes its markup, update both this file and CONFIG in
 // extension/src/content.js. The daily live check (tests/e2e/live-check.js)
 // is what notices such changes.
@@ -95,8 +96,45 @@ function lockup(v, extraClass = 'ytd-item-section-renderer') {
 </div></yt-lockup-view-model>`;
 }
 
-function watchPage(videoId, sidebar) {
-  return page(`Video ${videoId}`, `<ytd-watch-flexy video-id="${videoId}"><div id="columns"><div id="primary"><div id="player"></div></div>
+// --- Player tiles: end screen and fullscreen "more videos" grid ----------------
+// The player draws its own suggestions, outside YouTube's page components. Each
+// tile is one <a>. The current layout is copied from the live player on
+// 2026-12-09; the older one from the template in the same player's endscreen.js.
+// v = { id, title, views: '76' | null, age: '1d ago' | null, live: true, list: true, mix: true }
+
+const tileMeta = (parts) => parts.filter(Boolean).join(' • ');
+const tileHref = (v) => `https://www.youtube.com/watch?v=${v.id}${v.list || v.mix ? '&amp;list=PLtestlist' : ''}`;
+const tileAttrs = (v) => `aria-label="${esc(v.title)} 4 minutes, 27 seconds" href="${tileHref(v)}" data-is-live="${!!v.live}" data-is-list="${!!(v.list || v.mix)}" data-is-mix="${!!v.mix}"`;
+
+function playerTile(v) {
+  const meta = tileMeta([v.views, v.age === undefined ? '3mo ago' : v.age]);
+  return `<a class="ytp-modern-videowall-still ytp-suggestion-set" target="" ${tileAttrs(v)}><div class="ytp-modern-videowall-still-image" style="background-image: url(&quot;https://i1.ytimg.com/vi/${v.id}/hqdefault.jpg&quot;);"><span class="ytp-modern-videowall-still-info-duration">4:27</span></div><span class="ytp-modern-videowall-still-info" aria-hidden="true"><span class="ytp-modern-videowall-still-info-bg"><span class="ytp-modern-videowall-still-info-content" style="will-change: opacity;"><span class="ytp-modern-videowall-still-info-title">${esc(v.title)}</span><span class="ytp-modern-videowall-still-info-author">Some Channel</span><span class="ytp-modern-videowall-still-view-count-and-date-info">${esc(meta)}</span><span class="ytp-modern-videowall-still-info-live">Live</span></span></span></span><span class="ytp-modern-videowall-still-listlabel-regular ytp-modern-videowall-still-listlabel" aria-hidden="true"><span class="ytp-modern-videowall-still-listlabel-icon"></span>Playlist<span class="ytp-modern-videowall-still-listlabel-length"> (<span></span>)</span></span><span class="ytp-modern-videowall-still-listlabel-mix ytp-modern-videowall-still-listlabel" aria-hidden="true"><span class="ytp-modern-videowall-still-listlabel-mix-icon"></span>Mix<span class="ytp-modern-videowall-still-listlabel-length"> (50+)</span></span></a>`;
+}
+
+// Older layout: the channel and the count share one element, and the player
+// places each tile itself (position: absolute, set here as it is in its stylesheet).
+function oldPlayerTile(v, i = 0) {
+  const meta = tileMeta([v.channel === undefined ? 'Some Channel' : v.channel, v.views]);
+  return `<a class="ytp-videowall-still ytp-suggestion-set ytp-videowall-still-round-medium" target="" ${tileAttrs(v)} style="position: absolute; left: ${(i % 2) * 386}px; top: ${Math.floor(i / 2) * 218}px; width: 382px; height: 214px;"><div class="ytp-videowall-still-image" style="background-image: url(&quot;https://i1.ytimg.com/vi/${v.id}/mqdefault.jpg&quot;);"></div><span class="ytp-videowall-still-info" aria-hidden="true"><span class="ytp-videowall-still-info-bg"><span class="ytp-videowall-still-info-content"><span class="ytp-videowall-still-info-title">${esc(v.title)}</span><span class="ytp-videowall-still-info-author">${esc(meta)}</span><span class="ytp-videowall-still-info-live">Live</span><span class="ytp-videowall-still-info-duration">4:27</span></span></span></span><span class="ytp-videowall-still-listlabel-regular ytp-videowall-still-listlabel" aria-hidden="true"><span class="ytp-videowall-still-listlabel-icon"></span>Playlist<span class="ytp-videowall-still-listlabel-length"> (<span></span>)</span></span><span class="ytp-videowall-still-listlabel-mix ytp-videowall-still-listlabel" aria-hidden="true"><span class="ytp-videowall-still-listlabel-mix-icon"></span>Mix<span class="ytp-videowall-still-listlabel-length"> (50+)</span></span></a>`;
+}
+
+// player = { endScreen: [v], fullscreenGrid: [v], oldEndScreen: [v] }
+function player({ endScreen, fullscreenGrid, oldEndScreen } = {}) {
+  let inner = '';
+  if (endScreen) {
+    inner += `<div class="html5-endscreen ytp-player-content videowall-endscreen modern-videowall-endscreen ytp-modern-endscreen-limit-rows-1 ytp-show-tiles"><div class="ytp-modern-endscreen-content" aria-live="polite" aria-busy="false">${endScreen.map(playerTile).join('')}</div></div>`;
+  }
+  if (oldEndScreen) {
+    inner += `<div class="html5-endscreen ytp-player-content videowall-endscreen ytp-endscreen-paginate ytp-show-tiles"><button class="ytp-button ytp-endscreen-previous" aria-label="Previous"></button><div class="ytp-endscreen-content" aria-live="polite" aria-busy="false" style="position: relative; width: 772px; height: 436px;">${oldEndScreen.map(oldPlayerTile).join('')}</div><button class="ytp-button ytp-endscreen-next" aria-label="Next"></button></div>`;
+  }
+  if (fullscreenGrid) {
+    inner += `<div class="ytp-fullscreen-grid"><div class="ytp-fullscreen-grid-hover-overlay"></div><div class="ytp-fullscreen-grid-buttons-container"></div><div class="ytp-fullscreen-grid-main-content"><div class="ytp-fullscreen-grid-stills-container">${fullscreenGrid.map(playerTile).join('')}</div></div></div>`;
+  }
+  return `<ytd-player id="ytd-player" class="style-scope ytd-watch-flexy"><div id="container" class="style-scope ytd-player"><div id="movie_player" class="html5-video-player ytp-delhi-modern ytp-grid-scrollable ended-mode">${inner}</div></div></ytd-player>`;
+}
+
+function watchPage(videoId, sidebar, playerTiles) {
+  return page(`Video ${videoId}`, `<ytd-watch-flexy video-id="${videoId}"><div id="columns"><div id="primary"><div id="player">${player(playerTiles)}</div></div>
 <div id="secondary"><div id="related"><ytd-watch-next-secondary-results-renderer><div id="items"><ytd-item-section-renderer><div id="contents">
 ${sidebar.map((v) => lockup(v)).join('\n')}
 </div></ytd-item-section-renderer></div></ytd-watch-next-secondary-results-renderer></div></div></div></ytd-watch-flexy>`);
@@ -141,4 +179,4 @@ function lookupPage(labeled) {
 <script nonce="x">var ytInitialData = ${js(data)};</script></body></html>`;
 }
 
-module.exports = { searchPage, watchPage, homePage, lookupPage, searchItems, searchVideo, lockup, usesRealLabeledFixture: realLabeled.length > 0 };
+module.exports = { searchPage, watchPage, homePage, lookupPage, searchItems, searchVideo, lockup, playerTile, usesRealLabeledFixture: realLabeled.length > 0 };
