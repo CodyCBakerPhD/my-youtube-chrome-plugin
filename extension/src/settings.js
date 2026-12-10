@@ -11,16 +11,17 @@
     views: {
       enabled: true,
       threshold: 1000,
+      // Where each filter runs. All on by default.
       // "Watch page": the sidebar and the suggestions inside the player (end screen).
       sidebar: true,
-      home: false,
-      search: false,
+      home: true,
+      search: true,
     },
     ai: {
       enabled: true,
       sidebar: true,
-      home: false,
-      search: false,
+      home: true,
+      search: true,
       // 'check-then-hide': show items at once, hide AI-labeled ones when the lookup returns.
       // 'hide-until-checked': keep items invisible until their lookup returns (no flash).
       mode: 'check-then-hide',

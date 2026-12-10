@@ -26,16 +26,16 @@ Click the toolbar icon to open the popup. Changes apply immediately, with no pag
 | --- | --- | --- |
 | Minimum views: on/off | on | Hide videos with fewer views than the threshold. |
 | Threshold | 1,000 | The minimum view count. |
-| Apply on: Watch page / Home / Search | watch page only | Where the views filter runs. "Watch page" is the sidebar next to a video plus the suggestions the player itself shows: the grid when a video ends, and the "more videos" grid in fullscreen. |
+| Apply on: Watch page / Home / Search | all three | Where the views filter runs. "Watch page" is the sidebar next to a video plus the suggestions the player itself shows: the grid when a video ends, and the "more videos" grid in fullscreen. |
 | AI-labeled videos: on/off | on | Hide videos YouTube has labeled as AI-generated or altered. |
-| Apply on: Watch page / Home / Search | watch page only | Where the AI filter runs. Each video it checks costs one page fetch, so turning on Home and Search means more fetches. |
+| Apply on: Watch page / Home / Search | all three | Where the AI filter runs. Each video it checks costs one page fetch (see **Cost** below); untick Home and Search to make fewer. |
 | While a video is being checked | Show it, hide if labeled | "Hide it until checked" keeps items invisible until their check returns: no flash of AI videos, but lists fill in more slowly. |
 | Title keywords | off | Also hide videos whose title contains one of your keywords (one per line, case-insensitive, whole words, e.g. `#ai`, `AI generated`). No fetch needed. |
 | Debug | off | Instead of hiding, dim filtered videos and label each with the reason (e.g. "Filtered: 532 views < 1,000"). Items being checked get a blue outline. |
 
 The popup also shows how many videos are hidden on the current page (split by reason), how many AI checks are queued, whether checks are paused because YouTube is rate-limiting, and how many results are cached. **Clear AI cache** forgets all cached results.
 
-Settings are stored in `chrome.storage.sync` (they follow your Chrome profile). AI check results are cached per video in `chrome.storage.local` for 7 days.
+Settings are stored in `chrome.storage.sync` (they follow your Chrome profile). Once you change any setting in the popup, all of them are saved, so a later version with new defaults keeps your choices. AI check results are cached per video in `chrome.storage.local` for 7 days.
 
 ### What is never hidden
 
@@ -107,7 +107,7 @@ It ignores the words "AI" in titles, hashtags, and YouTube's own "AI-generated v
 
 It prints every field path that mentions AI, synthetic or altered content, skipping the recommendations. If the label lives somewhere other than the two places above, adjust `AI_RULES` / `detectAiLabel()` in `ai-detect.js`. Then save that page as a test (see [Adding a real AI-labeled video](#adding-a-real-ai-labeled-video)).
 
-**Cost.** Each check downloads one watch page (about 1.3–1.5 MB). A watch page's sidebar is about 20 checks the first time, then cached. That's why the AI filter defaults to the watch page only. The end screen repeats videos from the sidebar (all 12 of 12 on the page I looked at), so it adds few checks or none. YouTube may rate-limit heavy use, and the extension backs off when it does. A much lighter option would be the `youtubei/v1/next` API with a field mask (about 1 KB per video). I didn't use it because the brief asked for the watch page.
+**Cost.** Each check downloads one watch page (about 1.3–1.5 MB). A watch page's sidebar is about 20 checks the first time, then cached. The home feed and search results add more, and keep adding as you scroll; unticking Home and Search under the AI filter's "Apply on" limits checks to the watch page. The end screen repeats videos from the sidebar (all 12 of 12 on the page I looked at), so it adds few checks or none. YouTube may rate-limit heavy use, and the extension backs off when it does. A much lighter option would be the `youtubei/v1/next` API with a field mask (about 1 KB per video). I didn't use it because the brief asked for the watch page.
 
 **Title keywords** (optional, off by default) are matched locally against titles, with no fetch: case-insensitive, whole words, so `#ai` doesn't match `#aircraft`.
 
@@ -153,7 +153,7 @@ npm ci
 npx playwright install chromium
 ```
 
-**Unit tests** (`tests/*.test.js`) cover the view-count parser (sample strings copied from real pages), title-keyword matching, JSON extraction from watch-page HTML, and the AI-label detector (with trimmed real watch pages in `tests/fixtures/`).
+**Unit tests** (`tests/*.test.js`) cover the view-count parser (sample strings copied from real pages), the default settings, title-keyword matching, JSON extraction from watch-page HTML, and the AI-label detector (with trimmed real watch pages in `tests/fixtures/`).
 
 **Browser tests** (`tests/e2e/extension.test.js`) start Chromium with the extension loaded and open stand-in YouTube pages (`tests/e2e/mock-youtube.js`, copied from YouTube's markup of December 2026). Nothing goes to the network: page loads and the extension's AI lookups are answered by the test, so the results are the same every run. They check:
 - the views filter on search results, Shorts, the watch sidebar, the player's end screen and fullscreen grid, and the home grid;

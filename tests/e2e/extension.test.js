@@ -166,28 +166,30 @@ test('debug mode dims with the reason, and settings apply without a reload', asy
   });
 });
 
-test('where filters apply: search off by default, home grid hides the whole tile when on', async () => {
+test('where filters apply: on everywhere by default, home grid hides the whole tile, each place can be turned off', async () => {
   const home = [
     { id: id('h', 1), title: 'Home big', views: ['2.1 million views', '2.1M'] },
     { id: id('h', 2), title: 'Home small', views: ['12 views', '12'] },
   ];
   const site = makeSite({ pages: { '/results': Y.searchPage('q', SEARCH), '/': Y.homePage(home) } });
   await withBrowser(site, async (env) => {
+    // Only the AI filter is switched off; where the views filter applies is left at its defaults.
     await H.setSettings(env, { ai: { enabled: false } });
     const page = await env.context.newPage();
     await page.goto(ORIGIN + '/results?search_query=q');
-    await H.sleep(1000);
-    assert.deepEqual(hiddenIds(await H.markedItems(page, 'ytd-search')), [], 'search is off by default');
+    const results = await waitMarked(page, 'ytd-search', SEARCH.length);
+    assert.deepEqual(hiddenIds(results), [SEARCH[1].id, SEARCH[3].id, SEARCH[7].id].sort(), 'search is on by default');
 
     await page.goto(ORIGIN + '/');
-    await H.sleep(1000);
-    assert.deepEqual(hiddenIds(await H.markedItems(page, 'ytd-browse')), [], 'home is off by default');
-
-    await H.setSettings(env, { views: { home: true } });
     const items = await waitMarked(page, 'ytd-browse', 2, (all) => all.some((i) => i.state === 'hidden'));
+    assert.deepEqual(hiddenIds(items), [home[1].id], 'home is on by default');
     const small = items.find((i) => i.id === home[1].id);
     assert.equal(small.tag, 'ytd-rich-item-renderer', 'the grid tile, not just the inner lockup, is hidden');
     assert.equal(small.display, 'none');
+
+    await H.setSettings(env, { views: { home: false } });
+    const off = await waitMarked(page, 'ytd-browse', 2, (all) => all.every((i) => i.state === 'ok'));
+    assert.ok(off.every((i) => i.display !== 'none'), 'turning Home off shows the tile again');
   });
 });
 
@@ -536,7 +538,8 @@ test('popup controls save to chrome.storage.sync', async () => {
     const popup = await H.openPopup(env);
     await popup.waitForFunction(() => document.getElementById('views-threshold').value === '1000');
     await popup.fill('#views-threshold', '2500');
-    await popup.check('#views-home');
+    assert.equal(await popup.isChecked('#views-home'), true, 'Home is ticked by default');
+    await popup.uncheck('#views-home');
     await popup.check('input[name="ai-mode"][value="hide-until-checked"]');
     await popup.check('#ai-keywords-enabled');
     await popup.fill('#ai-keywords', '#ai\nsynthetic');
@@ -544,7 +547,7 @@ test('popup controls save to chrome.storage.sync', async () => {
       const v = await popup.evaluate(async () => (await chrome.storage.sync.get('settings')).settings);
       return v && v.views.threshold === 2500 && v.ai.keywords.length === 2 ? v : null;
     }, { message: 'saved settings' });
-    assert.equal(s.views.home, true);
+    assert.equal(s.views.home, false);
     assert.equal(s.ai.mode, 'hide-until-checked');
     assert.equal(s.ai.keywordsEnabled, true);
     assert.deepEqual(s.ai.keywords, ['#ai', 'synthetic']);
