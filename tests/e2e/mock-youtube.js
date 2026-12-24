@@ -14,9 +14,13 @@ const path = require('path');
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function page(title, body) {
+// Like YouTube, escape "<" so JSON inside a <script> can't end it early.
+const js = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
+
+function page(title, body, pageData) {
+  const data = pageData ? `<script nonce="x">var ytInitialData = ${js(pageData)};</script>` : '';
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)} - YouTube</title></head>
-<body><ytd-app><div id="content"><ytd-page-manager id="page-manager">${body}</ytd-page-manager></div></ytd-app></body></html>`;
+<body>${data}<ytd-app><div id="content"><ytd-page-manager id="page-manager">${body}</ytd-page-manager></div></ytd-app></body></html>`;
 }
 
 // --- Search results: ytd-video-renderer (and Shorts lockups) -----------------
@@ -133,11 +137,39 @@ function player({ endScreen, fullscreenGrid, oldEndScreen } = {}) {
   return `<ytd-player id="ytd-player" class="style-scope ytd-watch-flexy"><div id="container" class="style-scope ytd-player"><div id="movie_player" class="html5-video-player ytp-delhi-modern ytp-grid-scrollable ended-mode">${inner}</div></div></ytd-player>`;
 }
 
-function watchPage(videoId, sidebar, playerTiles) {
+// pageData: the page's ytInitialData, if any (see watchPageData).
+function watchPage(videoId, sidebar, playerTiles, pageData) {
   return page(`Video ${videoId}`, `<ytd-watch-flexy video-id="${videoId}"><div id="columns"><div id="primary"><div id="player">${player(playerTiles)}</div></div>
 <div id="secondary"><div id="related"><ytd-watch-next-secondary-results-renderer><div id="items"><ytd-item-section-renderer><div id="contents">
 ${sidebar.map((v) => lockup(v)).join('\n')}
-</div></ytd-item-section-renderer></div></ytd-watch-next-secondary-results-renderer></div></div></div></ytd-watch-flexy>`);
+</div></ytd-item-section-renderer></div></ytd-watch-next-secondary-results-renderer></div></div></div></ytd-watch-flexy>`, pageData);
+}
+
+// YouTube's own data for a watch page's sidebar (window.ytInitialData), in the
+// shape served on 2026-12-24, cut down to the text. The extension reads the
+// page, not this; the daily live check uses it to tell which videos have a
+// view count. `sidebar` takes the same videos as lockup().
+function watchPageData(sidebar) {
+  const part = (content, accessibilityLabel) => ({ text: { content }, accessibilityLabel });
+  const results = sidebar.map((v) => {
+    const row = [];
+    if (v.live) row.push(part(v.live, v.live));
+    else {
+      if (v.views) row.push(part(v.views[1], v.views[0]));
+      row.push(part('3mo ago', '3 months ago'));
+    }
+    return {
+      lockupViewModel: {
+        metadata: { lockupMetadataViewModel: {
+          title: { content: v.title },
+          metadata: { contentMetadataViewModel: { metadataRows: [{ metadataParts: [{ text: { content: 'Some Channel' } }] }, { metadataParts: row }], delimiter: ' ' } },
+        } },
+        contentId: v.id,
+        contentType: 'LOCKUP_CONTENT_TYPE_VIDEO',
+      },
+    };
+  });
+  return { contents: { twoColumnWatchNextResults: { secondaryResults: { secondaryResults: { results } } } } };
 }
 
 function homePage(videos) {
@@ -172,11 +204,9 @@ function lookupData(labeled) {
 
 function lookupPage(labeled) {
   const { data, player } = lookupData(labeled);
-  // Like YouTube, escape "<" so the JSON can't end the <script> early.
-  const js = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
   return `<!DOCTYPE html><html lang="en"><head><title>watch</title></head><body>
 <script nonce="x">var ytInitialPlayerResponse = ${js(player)};var meta = document.createElement('meta');</script>
 <script nonce="x">var ytInitialData = ${js(data)};</script></body></html>`;
 }
 
-module.exports = { searchPage, watchPage, homePage, lookupPage, searchItems, searchVideo, lockup, playerTile, usesRealLabeledFixture: realLabeled.length > 0 };
+module.exports = { searchPage, watchPage, watchPageData, homePage, lookupPage, searchItems, searchVideo, lockup, playerTile, usesRealLabeledFixture: realLabeled.length > 0 };
