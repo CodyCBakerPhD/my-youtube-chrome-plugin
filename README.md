@@ -40,6 +40,7 @@ Settings are stored in `chrome.storage.sync` (they follow your Chrome profile). 
 ### What is never hidden
 
 - Live streams ("1.2K watching") and upcoming premieres or streams ("Scheduled for ...", "12 waiting") are never hidden by the views filter.
+- Movies (YouTube's "Free with ads" films) are never hidden by the views filter either: they show a genre and year ("Animation 2016") instead of a view count.
 - The video you are watching is never touched; only list items are.
 - The "Up next" card that counts down to the next video when autoplay is on. Hiding the card would not stop that video from playing.
 - Playlists and mixes are skipped.
@@ -56,6 +57,7 @@ Settings are stored in `chrome.storage.sync` (they follow your Chrome profile). 
 - the bare count in search results: `72K` (accepted only from the metadata slot that holds views)
 - the bare count on the player's end-screen tiles: `76 • 1d ago` (count, then age)
 - live (`43 watching`) and upcoming (`Scheduled for ...`, `Premieres in ...`, `12 waiting`) are recognized and exempt
+- a movie's `Animation 2016` and `Free with ads` are not counts, so movies are left alone
 
 English is supported. Each language is one entry in the `LOCALES` table at the top of the file (number separators, multiplier words such as `K`/`thousand`, and the words for views/watching/waiting). To add one, copy the `en` entry, translate it, and register it under its language code. Pages in an unsupported language parse nothing, so nothing gets hidden by the views filter.
 
@@ -162,15 +164,18 @@ npx playwright install chromium
 - the AI filter: labeled videos hidden, results cached, at most 3 lookups at a time, "hide until checked" showing nothing before its check, and failed lookups (429, the "unusual traffic" redirect, 403) leaving videos visible;
 - the keyword list, videos added while scrolling, in-app navigation, and the popup (hidden count, saving settings).
 
+`tests/e2e/live-check.test.js` runs the same way and tests the live check's own verdict: videos without a view count don't make it report "broken", and a count the extension can't read does.
+
 **Live YouTube check** (`tests/e2e/live-check.js`) loads the extension and opens a real search page and a real watch page. It checks that:
 - the extension handles the videos on each page, including the player's suggestion tiles when the player has drawn them (the current player draws them at page load for its fullscreen grid; the end screen proper needs a video to finish, which the check can't do);
+- it reads a view count on the videos that have one. YouTube's own page data says which those are: movies, live streams and premieres have none, and are listed in the result instead of counted as failures;
 - the view counts it reads agree with the exact counts in YouTube's own page data, allowing for YouTube's rounding;
 - hiding works;
 - the watch-page data still has what the AI detector reads, an ordinary video is not flagged, and every video in `tests/e2e/known-ai-videos.json` is.
 
 It ends with one of three results:
 - **passed**;
-- **broken**: YouTube changed something, and the details name the part of `CONFIG` or the detector to look at;
+- **broken**: YouTube changed something, and the details name the part of `CONFIG` or the detector to look at. When a view count could not be read, they also quote a video it happened on, and the run log lists up to ten;
 - **blocked**: YouTube refused the search page on 3 tries a minute apart, so the extension could not be checked. That is not an extension bug.
 
 If only the watch page is refused, the sidebar, end-screen and AI-data checks are marked **skipped** and the run still passes, because the search check did run. The skips show in the run's summary on the Actions tab. They don't send an email.
@@ -228,6 +233,7 @@ tests/
   fixtures/         trimmed real watch-page data
   e2e/
     extension.test.js   browser tests on stand-in pages
+    live-check.test.js  browser tests of the live check's verdict
     mock-youtube.js     the stand-in pages
     live-check.js       daily check against live YouTube
     known-ai-videos.json  videos the daily check must detect as AI-labeled

@@ -146,6 +146,7 @@ function markedItems(page, root) {
         state: el.getAttribute('data-ytf'),
         type: el.getAttribute('data-ytf-type') || '',
         reason: el.getAttribute('data-ytf-reason') || '',
+        text: (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200),
         display: cs.display,
         visibility: cs.visibility,
       });

@@ -84,6 +84,13 @@ test('bare counts are accepted only with allowBare', () => {
   assert.deepEqual(parseViewCount('43 watching', { allowBare: true }), live(43));
 });
 
+test('a movie has no view count: its genre, year and rating are not one', () => {
+  // The text shown on YouTube's "Free with ads" films in the watch sidebar (daily check of 2026-12-24).
+  for (const text of ['Animation 2016', 'Comedy 2001', 'Action & adventure 1997', 'Free with ads', 'PG', 'PG-13']) {
+    assert.deepEqual(parseViewCount(text, { allowBare: true }), unknown, text);
+  }
+});
+
 test('fractions round to whole views', () => {
   assert.equal(parseViewCount('1.25K views').count, 1250);
   assert.equal(parseViewCount('2.345M views').count, 2345000);

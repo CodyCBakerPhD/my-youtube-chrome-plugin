@@ -14,6 +14,9 @@
 //   ai-data  The watch-page data the AI filter reads is still there, an ordinary
 //            video is not flagged, and every video in known-ai-videos.json is.
 //
+// A view count is expected only on videos that have one: movies, live streams
+// and premieres show none, and YouTube's own page data says which those are.
+//
 // Each check ends as pass, broken (the extension or YouTube's markup/data no
 // longer match), blocked (YouTube refused or challenged this machine, so the
 // check could not run) or skipped.
@@ -33,6 +36,9 @@ const QUERIES = ['how to bake bread', 'beginner guitar lesson', 'space documenta
 const CONTROL_VIDEO = 'jNQXAC9IVRw'; // "Me at the zoo", the first YouTube video: not AI-labeled.
 const KNOWN_AI = (require('./known-ai-videos.json').videos || []).filter((v) => /^[\w-]{11}$/.test(v));
 const HUGE = 1e15; // threshold that every real view count is below
+// Views filter everywhere with that threshold, debug on so nothing disappears
+// while it is measured; AI lookups off (checked separately).
+const SETTINGS = { views: { enabled: true, threshold: HUGE, sidebar: true, home: true, search: true }, ai: { enabled: false }, debug: true };
 const PLAYER = '.html5-video-player';
 const SEARCH_ATTEMPTS = 3;
 
@@ -40,7 +46,7 @@ const SEARCH_ATTEMPTS = 3;
 // extension skips on purpose, so coverage is never 100%.
 const MIN_LINKED = 5; // fewer video links than this: the page did not render results
 const MIN_COVERAGE = 0.6; // share of the videos on the page that the extension handled
-const MIN_PARSED = 0.6; // share of handled videos whose view count it read
+const MIN_PARSED = 0.6; // share of handled videos with a view count whose count it read
 const MAX_MISREAD = 0.2; // share of read counts that disagree with YouTube's data
 
 const checks = [];
@@ -111,6 +117,37 @@ function exactCounts(page) {
 }
 
 /**
+ * Which videos have a view count, going by YouTube's own page data:
+ * { videoId: true | false }. Movies ("Animation 2016, Free with ads"), live
+ * streams ("8.3K watching") and upcoming premieres have none, so the extension
+ * has nothing to read on them. Videos the data does not list are left out.
+ */
+function viewCountsInData(page) {
+  return page.evaluate(() => {
+    // "479 thousand views", "1,234 views", "2.4M views", "No views"
+    const VIEWS = /^(?:no views|[\d.,]+\s*(?:[kmb]|thousand|million|billion)?\s*views?)$/i;
+    const out = {};
+    const hasCount = (o, depth) => {
+      if (typeof o === 'string') return VIEWS.test(o.trim());
+      if (!o || typeof o !== 'object' || depth > 30) return false;
+      if (Array.isArray(o.runs) && VIEWS.test(o.runs.map((r) => r.text).join('').trim())) return true;
+      return Object.values(o).some((v) => hasCount(v, depth + 1));
+    };
+    // One entry per video: videoRenderer, lockupViewModel, endScreenVideoRenderer, ...
+    const walk = (o, depth) => {
+      if (!o || typeof o !== 'object' || depth > 40) return;
+      for (const [key, v] of Object.entries(o)) {
+        const id = v && /(Renderer|ViewModel)$/.test(key) && (v.videoId || v.contentId);
+        if (typeof id === 'string' && /^[\w-]{11}$/.test(id)) out[id] = out[id] || hasCount(v, 0);
+        walk(v, depth + 1);
+      }
+    };
+    walk(window.ytInitialData, 0);
+    return out;
+  });
+}
+
+/**
  * One list (search results, sidebar or player tiles): coverage, count reading, hiding.
  * `only` limits the list to these video IDs (the player also links to other things).
  */
@@ -151,19 +188,36 @@ async function checkList(env, page, { name, root, compare, only }) {
   const items = await H.markedItems(page, root);
   const marked = new Set(items.map((i) => i.id));
   const covered = seen.linked.filter((id) => marked.has(id));
-  const read = items.filter((i) => /^[\d,]+ views < /.test(i.reason));
+  const isRead = (i) => /^[\d,]+ views < /.test(i.reason);
+  const read = items.filter(isRead);
+  // Videos without a view count (movies, live streams, premieres) are not
+  // failures to read one. YouTube's page data says which those are; a video it
+  // does not list is expected to have a count. If the data shows no view count
+  // at all, it has changed shape and every video is expected to have one.
+  const inData = await viewCountsInData(page);
+  const dataHasCounts = Object.values(inData).some(Boolean);
+  const noCount = dataHasCounts ? items.filter((i) => inData[i.id] === false) : [];
+  const expected = items.filter((i) => !noCount.includes(i));
+  const notRead = expected.filter((i) => !isRead(i));
+  const readExpected = expected.length - notRead.length;
+  const describe = (i) => `${i.id}: ${i.text}`;
   details.handled = covered.length;
-  details.countsRead = read.length;
+  details.withViewCount = expected.length;
+  details.countsRead = readExpected;
   details.coverage = +(covered.length / seen.linked.length).toFixed(2);
-  details.parsed = items.length ? +(read.length / items.length).toFixed(2) : 0;
+  details.parsed = expected.length ? +(readExpected / expected.length).toFixed(2) : null;
   details.missed = seen.linked.filter((id) => !marked.has(id)).slice(0, 10);
+  details.notRead = notRead.slice(0, 10).map(describe);
+  details.withoutViewCount = noCount.slice(0, 10).map(describe);
+  if (!dataHasCounts) details.note = "YouTube's page data showed no view counts, so a count was expected on every video (viewCountsInData in live-check.js)";
 
   const problems = [];
   if (details.coverage < MIN_COVERAGE) {
     problems.push(`handled only ${covered.length} of ${seen.linked.length} videos (CONFIG.items / CONFIG.videoLink in content.js)`);
   }
-  if (details.parsed < MIN_PARSED) {
-    problems.push(`read a view count for only ${read.length} of ${items.length} videos (CONFIG.metadataText / CONFIG.joinedMetadata, or the parser in viewcount.js)`);
+  if (expected.length && details.parsed < MIN_PARSED) {
+    const others = noCount.length ? `, not counting ${noCount.length} that have none` : '';
+    problems.push(`read a view count for only ${readExpected} of ${expected.length} videos${others}, e.g. not on "${describe(notRead[0])}" (CONFIG.metadataText / CONFIG.joinedMetadata, or the parser in viewcount.js)`);
   }
 
   if (compare) {
@@ -206,7 +260,9 @@ async function checkList(env, page, { name, root, compare, only }) {
     // Not a failure: the extension reads the page, not this data. But say so.
     comparison = `, counts not compared (YouTube's page data had ${details.youTubeData.withExactCount} exact counts${details.youTubeData.pageData ? '' : ', no ytInitialData'})`;
   }
-  return ['pass', `handled ${covered.length}/${seen.linked.length} videos, read ${read.length} counts${comparison}, hiding works`, details];
+  const counts = expected.length ? `read ${readExpected}/${expected.length} view counts` : 'none of them has a view count to read';
+  const others = noCount.length && expected.length ? ` (${noCount.length} more ${noCount.length === 1 ? 'has' : 'have'} none)` : '';
+  return ['pass', `handled ${covered.length}/${seen.linked.length} videos, ${counts}${others}${comparison}, hiding works`, details];
 }
 
 async function checkSearch(env, page) {
@@ -399,9 +455,7 @@ async function main() {
   const env = await H.launch({ live: true });
   let userAgent = '';
   try {
-    // Views filter everywhere with a threshold every video is below, debug on so
-    // nothing disappears while it is measured; AI lookups off (checked separately).
-    await H.setSettings(env, { views: { enabled: true, threshold: HUGE, sidebar: true, home: true, search: true }, ai: { enabled: false }, debug: true });
+    await H.setSettings(env, SETTINGS);
     const page = await env.context.newPage();
     userAgent = await page.evaluate(() => navigator.userAgent);
     await guarded('search', () => checkSearch(env, page));
@@ -419,16 +473,21 @@ async function main() {
   return { pass: 0, broken: 1, blocked: 2, error: 3 }[status];
 }
 
-main().then(
-  (code) => process.exit(code),
-  (err) => {
-    console.error(err);
-    try {
-      fs.mkdirSync(OUT, { recursive: true });
-      writeResults('error', { error: String((err && err.stack) || err).slice(0, 2000) });
-    } catch (_) {
-      // nothing more to do
+// For tests/e2e/live-check.test.js, which runs the list check on stand-in pages.
+module.exports = { checkList, SETTINGS };
+
+if (require.main === module) {
+  main().then(
+    (code) => process.exit(code),
+    (err) => {
+      console.error(err);
+      try {
+        fs.mkdirSync(OUT, { recursive: true });
+        writeResults('error', { error: String((err && err.stack) || err).slice(0, 2000) });
+      } catch (_) {
+        // nothing more to do
+      }
+      process.exit(3);
     }
-    process.exit(3);
-  }
-);
+  );
+}
